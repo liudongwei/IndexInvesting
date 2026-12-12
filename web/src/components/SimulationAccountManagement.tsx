@@ -1,4 +1,7 @@
 import { useState, useEffect } from 'react';
+import { fmtSignedMoney, fmtSignedPercent, pnlTextClass } from '../services/simulation-api';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api';
 
 interface SimulationAccount {
   id: string;
@@ -60,7 +63,7 @@ export function SimulationAccountManagement() {
   const loadAccounts = async () => {
     try {
       setLoading(true);
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+      const baseUrl = API_BASE;
       let url = `${baseUrl}/admin/simulation-accounts?page=${page}&limit=${limit}`;
       if (filterStatus) {
         url += `&status=${filterStatus}`;
@@ -88,7 +91,7 @@ export function SimulationAccountManagement() {
 
     try {
       setLoading(true);
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+      const baseUrl = API_BASE;
       // 简单过滤：在前端搜索
       const response = await fetch(`${baseUrl}/admin/simulation-accounts?page=1&limit=100`);
       const data = await response.json();
@@ -177,7 +180,7 @@ export function SimulationAccountManagement() {
   // 提交新增
   const handleSubmitAdd = async () => {
     try {
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+      const baseUrl = API_BASE;
       const response = await fetch(`${baseUrl}/admin/simulation-accounts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -202,7 +205,7 @@ export function SimulationAccountManagement() {
     if (!editingAccount) return;
 
     try {
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+      const baseUrl = API_BASE;
       // 只发送需要更新的字段
       const updateData = {
         name: formData.name,
@@ -241,7 +244,7 @@ export function SimulationAccountManagement() {
     }
 
     try {
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+      const baseUrl = API_BASE;
       const response = await fetch(`${baseUrl}/admin/simulation-accounts/${id}`, {
         method: 'DELETE',
       });
@@ -358,16 +361,12 @@ export function SimulationAccountManagement() {
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                         ¥{formatNumber(account.totalAssets)}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className={`text-sm font-medium ${
-                          parseFloat(String(account.totalProfit)) >= 0 ? 'text-green-600' : 'text-red-600'
-                        }`}>
-                          ¥{formatNumber(account.totalProfit)}
+                      <td className="px-6 py-4 whitespace-nowrap tabular-nums">
+                        <div className={`text-sm font-medium ${pnlTextClass(account.totalProfit)}`}>
+                          {fmtSignedMoney(account.totalProfit)}
                         </div>
-                        <div className={`text-xs ${
-                          parseFloat(String(account.totalProfitRate)) >= 0 ? 'text-green-500' : 'text-red-500'
-                        }`}>
-                          ({formatNumber(account.totalProfitRate)}%)
+                        <div className={`text-xs ${pnlTextClass(account.totalProfitRate)}`}>
+                          ({fmtSignedPercent(account.totalProfitRate)})
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">

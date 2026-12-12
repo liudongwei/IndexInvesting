@@ -4,11 +4,16 @@ import { DataSource, Repository } from 'typeorm';
 import { SimulationPosition } from '../entities/simulation-position.entity';
 import { SimulationTrade, TradeType } from '../entities/simulation-trade.entity';
 import { TradingInstrument } from '../entities/trading-instrument.entity';
-import { SimulationAccount } from '../entities/simulation-account.entity';
+import { SimulationAccount, AccountStatus } from '../entities/simulation-account.entity';
 import { BuyStockDto, SellStockDto } from '../dto/trade-stock.dto';
 import { SimulationAccountService } from './simulation-account.service';
 import { TradingInstrumentService } from './trading-instrument.service';
-import { AccountAssetsService } from './account-assets.service';
+import {
+  AccountAssetsService,
+  MARKET_PROBE_CODE,
+  getTodayCST,
+  normalizeDateStr,
+} from './account-assets.service';
 
 @Injectable()
 export class SimulationTradeService {
@@ -44,6 +49,9 @@ export class SimulationTradeService {
 
     // 3. 查询账户信息
     const account = await this.accountService.findOne(accountId);
+    if (account.status !== AccountStatus.ACTIVE) {
+      throw new Error('当前账户非运行状态，暂不允许买入');
+    }
 
     // 4. 计算交易金额和手续费（确保数值类型）
     const amount = currentPrice * quantity;
@@ -75,7 +83,7 @@ export class SimulationTradeService {
         where: { accountId, instrumentId: instrument.id },
       });
 
-      const balanceBefore = currentBalance + totalCost;
+      const balanceBefore = currentBalance;
 
       if (position) {
         // 已有持仓：成本动态累加（券商口径）
@@ -120,7 +128,7 @@ export class SimulationTradeService {
         accountId,
         instrumentId: instrument.id,
         tradeType: TradeType.BUY,
-        tradeDate: new Date(),
+        tradeDate: getTodayCST() as unknown as Date,
         tradeTime: new Date(),
         price: currentPrice,
         quantity,
@@ -194,14 +202,15 @@ export class SimulationTradeService {
 
     // 4. 查询账户
     const account = await this.accountService.findOne(accountId);
+    if (account.status !== AccountStatus.ACTIVE) {
+      throw new Error('当前账户非运行状态，暂不允许卖出');
+    }
 
-    // 5. 计算可用数量（考虑 T+1 规则）
+    // 5. 计算可用数量（考虑 T+1 规则，按 Asia/Shanghai 当日口径）
     let availableQty = Number(position.availableQuantity);
     
     if (instrument.tradingRule === 'T+1') {
-      // 查询今日买入的数量
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const todayCST = getTodayCST();
       
       const todayBuys = await this.tradeRepository
         .createQueryBuilder('trade')
@@ -209,7 +218,7 @@ export class SimulationTradeService {
         .where('trade.account_id = :accountId', { accountId })
         .andWhere('trade.instrument_id = :instrumentId', { instrumentId: instrument.id })
         .andWhere('trade.trade_type = :tradeType', { tradeType: TradeType.BUY })
-        .andWhere('DATE(trade.trade_date) = :today', { today })
+        .andWhere('trade.trade_date = :today', { today: todayCST })
         .getRawOne();
 
       const boughtToday = Number(todayBuys?.total || 0);
@@ -284,7 +293,7 @@ export class SimulationTradeService {
         accountId,
         instrumentId: instrument.id,
         tradeType: TradeType.SELL,
-        tradeDate: new Date(),
+        tradeDate: getTodayCST() as unknown as Date,
         tradeTime: new Date(),
         price: currentPrice,
         quantity,
@@ -325,9 +334,17 @@ export class SimulationTradeService {
   }
 
   /**
-   * 获取实时行情（公开方法）
+   * 获取实时行情（公开方法，含昨收与涨跌幅供下单抽屉展示）
    */
-  async getRealTimePrice(tencentCode: string): Promise<{ price: number; name: string }> {
+  async getRealTimePrice(tencentCode: string): Promise<{
+    price: number;
+    prevClose: number;
+    changeAmount: number;
+    changePercent: number;
+    quoteTime: string;
+    quoteDate: string | null;
+    name: string;
+  }> {
     const quotes = await this.accountAssets.fetchQuotes([tencentCode]);
     const quote = quotes.get(tencentCode);
     if (!quote) {
@@ -335,6 +352,11 @@ export class SimulationTradeService {
     }
     return {
       price: quote.price,
+      prevClose: quote.prevClose,
+      changeAmount: quote.changeAmount,
+      changePercent: quote.changePercent,
+      quoteTime: quote.quoteTime,
+      quoteDate: quote.quoteDate,
       name: quote.name,
     };
   }
@@ -342,22 +364,21 @@ export class SimulationTradeService {
   /**
    * 获取账户持仓列表
    *
-   * 对 T+1 品种的 availableQuantity 做实时重算（总持仓 − 今日买入）：
-   * 库中的 availableQuantity 在 T+1 解冻后可能长期停在 0，
-   * 卖出页据此过滤会误判"无可用持仓"，故在读取时按真实口径刷新。
+   * - 对 T+1 品种的 availableQuantity 按北京时间今日买入动态重算；
+   * - 按严格「今日」口径输出 todayProfit（非交易日/盘前为 0），并附带 lastTradingDayProfit 供展示。
    */
-  async getPositionList(accountId: string): Promise<SimulationPosition[]> {
+  async getPositionList(accountId: string): Promise<any[]> {
     const positions = await this.positionRepository.find({
       where: { accountId },
       relations: { instrument: true },
       order: { createdAt: 'DESC' },
     });
 
-    const today = new Date().toISOString().slice(0, 10);
+    const todayCST = getTodayCST();
     const boughtToday = await this.tradeRepository
       .createQueryBuilder('t')
       .andWhere('t.account_id = :acc', { acc: accountId })
-      .andWhere('DATE(t.trade_date) = :td', { td: today })
+      .andWhere('t.trade_date = :td', { td: todayCST })
       .andWhere('t.trade_type = :tradeType', { tradeType: TradeType.BUY })
       .getMany();
     const boughtTodayMap = new Map<string, number>();
@@ -365,7 +386,7 @@ export class SimulationTradeService {
       boughtTodayMap.set(t.instrumentId, (boughtTodayMap.get(t.instrumentId) || 0) + Number(t.quantity));
     }
 
-    for (const p of positions) {
+    return positions.map((p) => {
       if (p.instrument?.tradingRule === 'T+1') {
         const frozen = boughtTodayMap.get(p.instrumentId) || 0;
         p.availableQuantity = Math.max(0, Number(p.quantity) - frozen);
@@ -374,8 +395,21 @@ export class SimulationTradeService {
         p.availableQuantity = Number(p.quantity);
         p.frozenQuantity = 0;
       }
-    }
-    return positions;
+
+      const rawPosToday = Number(p.todayProfit) || 0;
+      const effectiveDate =
+        normalizeDateStr(p.todayProfitDate) ||
+        (rawPosToday !== 0 ? normalizeDateStr(p.lastUpdateTime || p.updatedAt) : null);
+      const isTodayMarketActive = effectiveDate === todayCST;
+
+      return {
+        ...p,
+        todayProfitDate: effectiveDate,
+        todayProfit: isTodayMarketActive ? rawPosToday : 0,
+        lastTradingDayProfit: rawPosToday,
+        isTodayMarketActive,
+      };
+    });
   }
 
   /**
@@ -401,7 +435,9 @@ export class SimulationTradeService {
     );
     return {
       success: true,
-      message: '账户资产已重算',
+      message: stats.isTodayMarketActive
+        ? '已刷新实时行情与今日盈亏'
+        : '当前非交易时段，保持上交易日收盘价与今日盈亏 ¥0.00',
       data: {
         positionValue: stats.positionValue,
         totalAssets: stats.totalAssets,
@@ -410,7 +446,56 @@ export class SimulationTradeService {
         todayProfit: stats.todayProfit,
         todayProfitRate: stats.todayProfitRate,
         startAssets: stats.startAssets,
+        isTodayMarketActive: stats.isTodayMarketActive,
+        marketSessionDate: stats.marketSessionDate,
+        lastTradingDayDate: stats.lastTradingDayDate,
+        lastTradingDayProfit: stats.lastTradingDayProfit,
+        lastTradingDayProfitRate: stats.lastTradingDayProfitRate,
       },
+    };
+  }
+
+  /**
+   * 批量刷新全部非关闭账户的行情与资产（供汇总视图「刷新行情」按钮使用）
+   */
+  async recalculateAllAccounts(): Promise<any> {
+    const accounts = await this.accountService.findAll();
+    const targetAccounts = accounts.filter((a) => a.status !== AccountStatus.CLOSED);
+    if (targetAccounts.length === 0) {
+      return { success: true, message: '无可刷新账户', count: 0, isTodayMarketActive: false };
+    }
+
+    const positions = await this.positionRepository.find({
+      relations: { instrument: true },
+    });
+    const codes = [
+      ...new Set([
+        MARKET_PROBE_CODE,
+        ...positions
+          .filter((p) => Number(p.quantity) > 0)
+          .map((p) => p.instrument?.tencentCode)
+          .filter((c): c is string => !!c),
+      ]),
+    ];
+    const quotes = await this.accountAssets.fetchQuotes(codes);
+
+    let isTodayMarketActive = false;
+    for (const acc of targetAccounts) {
+      const stats = await this.accountAssets.recalcAccount(
+        this.dataSource.manager,
+        acc,
+        quotes,
+      );
+      if (stats.isTodayMarketActive) isTodayMarketActive = true;
+    }
+
+    return {
+      success: true,
+      count: targetAccounts.length,
+      isTodayMarketActive,
+      message: isTodayMarketActive
+        ? `已刷新 ${targetAccounts.length} 个账户实时行情`
+        : '当前非交易时段，已保持最新收盘估值与今日盈亏 ¥0.00',
     };
   }
 }

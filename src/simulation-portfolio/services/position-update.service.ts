@@ -2,10 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThan } from 'typeorm';
 import { SimulationPosition } from '../entities/simulation-position.entity';
-import { SimulationAccount } from '../entities/simulation-account.entity';
+import { SimulationAccount, AccountStatus } from '../entities/simulation-account.entity';
 import { SimulationDailySnapshot } from '../entities/simulation-daily-snapshot.entity';
 import { SimulationTaskLog } from '../entities/simulation-task-log.entity';
-import { AccountAssetsService } from './account-assets.service';
+import {
+  AccountAssetsService,
+  MARKET_PROBE_CODE,
+  getTodayCST,
+} from './account-assets.service';
 
 @Injectable()
 export class PositionUpdateService {
@@ -25,7 +29,7 @@ export class PositionUpdateService {
 
   /**
    * 定时更新持仓盈亏（每5分钟）
-   * 行情只拉一次，随后按账户统一重算资产与今日盈亏（与买卖交易使用同一口径）
+   * 行情只拉一次（附带 sh000001 会话探针），随后按账户统一重算资产与今日盈亏
    */
   async updatePositionsRealTime(): Promise<void> {
     const startTime = Date.now();
@@ -43,17 +47,18 @@ export class PositionUpdateService {
         return;
       }
 
-      // 2. 批量获取腾讯行情（一次请求拿到现价 + 昨收）
+      // 2. 批量获取腾讯行情（一次请求拿到现价 + 昨收 + 上证交易日探针）
       const tencentCodes = [
-        ...new Set(
-          positions
+        ...new Set([
+          MARKET_PROBE_CODE,
+          ...positions
             .map((p) => p.instrument?.tencentCode)
             .filter((code): code is string => !!code),
-        ),
+        ]),
       ];
       const quotes = await this.accountAssets.fetchQuotes(tencentCodes);
 
-      // 3. 按账户重算（内部会更新持仓现价/市值/浮动盈亏/今日盈亏）
+      // 3. 按账户重算（内部会按真实行情日期校验是否刷新今日盈亏）
       const affectedAccountIds = [...new Set(positions.map((p) => p.accountId))];
       let updatedAccounts = 0;
       let updatedCount = 0;
@@ -117,17 +122,18 @@ export class PositionUpdateService {
   /**
    * 收盘后计算当日盈亏（15:30）并生成每日快照
    *
-   * 今日盈亏不再用「收盘价 − 上次更新的价格」（那是 5 分钟一档的短线差值），
-   * 而是与买卖交易完全一致的昨收基准口径。
+   * - 节假日/周末（sh000001 行情日期 ≠ 今日）自动跳过，避免生成脏快照与脏今日盈亏；
+   * - 同一交易日重跑自动 upsert 覆盖当日快照，避免唯一约束冲突。
    */
   async calculateTodayProfit(): Promise<void> {
     const startTime = Date.now();
-    this.logger.log('开始计算当日盈亏...');
+    const todayCST = getTodayCST();
+    this.logger.log(`开始计算当日盈亏 (${todayCST})...`);
 
     try {
       // 1. 获取所有活跃账户
       const accounts = await this.accountRepository.find({
-        where: { status: 'active' as any },
+        where: { status: AccountStatus.ACTIVE },
       });
 
       if (accounts.length === 0) {
@@ -135,19 +141,37 @@ export class PositionUpdateService {
         return;
       }
 
-      // 2. 一次性拉取所有相关标的的收盘行情
+      // 2. 一次性拉取所有相关标的的收盘行情 + 上证会话探针
       const positions = await this.positionRepository.find({
         where: { quantity: MoreThan(0) },
         relations: { instrument: true },
       });
       const tencentCodes = [
-        ...new Set(
-          positions
+        ...new Set([
+          MARKET_PROBE_CODE,
+          ...positions
             .map((p) => p.instrument?.tencentCode)
             .filter((code): code is string => !!code),
-        ),
+        ]),
       ];
       const quotes = await this.accountAssets.fetchQuotes(tencentCodes);
+
+      // 2.1 严格校验今日是否为 A 股交易日（防范法定节假日或非交易日误结算）
+      const sessionDate = this.accountAssets.getMarketSessionDate(quotes);
+      if (sessionDate !== todayCST) {
+        const duration = Date.now() - startTime;
+        const msg = `今日(${todayCST})非A股交易日（最新行情日期：${sessionDate ?? '未知'}），已跳过日终结算与快照写入`;
+        this.logger.log(msg);
+        await this.taskLogRepository.save({
+          taskType: 'daily_profit_calculation',
+          executeTime: new Date(),
+          accountsProcessed: 0,
+          status: 'success',
+          errorMessage: msg,
+          durationMs: duration,
+        });
+        return;
+      }
 
       let processedAccounts = 0;
 
@@ -160,19 +184,36 @@ export class PositionUpdateService {
             quotes,
           );
 
-          // 4. 生成每日快照（作为历史曲线与次日的对账依据）
-          const snapshot = this.snapshotRepository.create({
-            accountId: account.id,
-            snapshotDate: new Date(),
-            cashBalance: account.currentBalance,
-            positionValue: stats.positionValue,
-            totalAssets: stats.totalAssets,
-            totalProfit: stats.totalProfit,
-            profitRate: stats.totalProfitRate,
-            todayProfit: stats.todayProfit,
-            todayProfitRate: stats.todayProfitRate,
-          });
-          await this.snapshotRepository.save(snapshot);
+          // 4. Upsert 每日快照（同日重跑覆盖更新，不抛唯一索引冲突）
+          const existing = await this.snapshotRepository
+            .createQueryBuilder('s')
+            .where('s.accountId = :accountId', { accountId: account.id })
+            .andWhere('s.snapshotDate = :snapshotDate', { snapshotDate: todayCST })
+            .getOne();
+
+          if (existing) {
+            existing.cashBalance = account.currentBalance;
+            existing.positionValue = stats.positionValue;
+            existing.totalAssets = stats.totalAssets;
+            existing.totalProfit = stats.totalProfit;
+            existing.profitRate = stats.totalProfitRate;
+            existing.todayProfit = stats.todayProfit;
+            existing.todayProfitRate = stats.todayProfitRate;
+            await this.snapshotRepository.save(existing);
+          } else {
+            const snapshot = this.snapshotRepository.create({
+              accountId: account.id,
+              snapshotDate: todayCST as unknown as Date,
+              cashBalance: account.currentBalance,
+              positionValue: stats.positionValue,
+              totalAssets: stats.totalAssets,
+              totalProfit: stats.totalProfit,
+              profitRate: stats.totalProfitRate,
+              todayProfit: stats.todayProfit,
+              todayProfitRate: stats.todayProfitRate,
+            });
+            await this.snapshotRepository.save(snapshot);
+          }
 
           processedAccounts++;
         } catch (error) {

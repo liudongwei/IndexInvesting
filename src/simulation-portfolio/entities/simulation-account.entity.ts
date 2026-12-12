@@ -127,6 +127,14 @@ export class SimulationAccount {
   })
   todayProfitRate: number;
 
+  /** today_profit 所属的真实交易日期（YYYY-MM-DD，Asia/Shanghai） */
+  @Column({
+    type: 'date',
+    nullable: true,
+    name: 'today_profit_date',
+  })
+  todayProfitDate: string | null;
+
   @Column({
     type: 'int',
     default: 0,

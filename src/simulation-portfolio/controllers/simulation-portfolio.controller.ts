@@ -53,12 +53,12 @@ export class SimulationPortfolioController {
 
   @Get('accounts')
   async getAccounts() {
-    return this.accountService.findAll();
+    return this.accountService.findPortfolioAccounts();
   }
 
   @Get('accounts/:id')
   async getAccount(@Param('id') id: string) {
-    return this.accountService.findOne(id);
+    return this.accountService.findPortfolioAccountById(id);
   }
 
   // ========== 交易操作 ==========
@@ -93,12 +93,14 @@ export class SimulationPortfolioController {
     );
   }
 
-  // ========== 资产快照 ==========
+  // ========== 资产快照（收益曲线） ==========
 
   @Get('snapshots/:accountId')
-  async getSnapshots(@Param('accountId') accountId: string) {
-    // TODO: 实现快照查询
-    return { message: '快照功能待实现' };
+  async getSnapshots(
+    @Param('accountId') accountId: string,
+    @Query('range') range?: string,
+  ) {
+    return this.accountService.getAccountSnapshots(accountId, range || 'all');
   }
 
   // ========== 实时价格查询 ==========
@@ -109,6 +111,11 @@ export class SimulationPortfolioController {
   }
 
   // ========== 资产重算（刷新今日盈亏） ==========
+
+  @Post('recalculate-all')
+  async recalculateAll() {
+    return this.tradeService.recalculateAllAccounts();
+  }
 
   @Post('recalculate/:accountId')
   async recalculate(@Param('accountId') accountId: string) {

@@ -6,6 +6,11 @@ import { SimulationAccount } from '../entities/simulation-account.entity';
 import { SimulationPosition } from '../entities/simulation-position.entity';
 import { SimulationTrade, TradeType } from '../entities/simulation-trade.entity';
 
+/** A 股市场会话探针（上证指数，用于精确判定今日是否开市及行情所属交易日） */
+export const MARKET_PROBE_CODE = 'sh000001';
+
+export type MarketStatus = 'trading' | 'settled' | 'weekend' | 'pre_market' | 'holiday';
+
 /**
  * 腾讯行情（qt.gtimg.cn）解析后的行情结构
  * 字段映射（实测 v_sh510330 返回 88 段，以 ~ 分隔）：
@@ -24,6 +29,8 @@ export interface Quote {
   changeAmount: number;
   changePercent: number;
   quoteTime: string;
+  /** 从 quoteTime 解析出的行情归属日期（YYYY-MM-DD） */
+  quoteDate: string | null;
 }
 
 /** 账户资产核算结果 */
@@ -32,11 +39,19 @@ export interface AccountAssetStats {
   totalAssets: number;
   totalProfit: number;
   totalProfitRate: number;
-  /** 今日盈亏（含当日交易费用） */
+  /** 今日盈亏（非交易日/盘前严格为 0） */
   todayProfit: number;
   todayProfitRate: number;
   /** 今日开盘前总资产（今日盈亏率分母） */
   startAssets: number;
+  /** 今日是否已有有效交易行情 */
+  isTodayMarketActive: boolean;
+  /** 本次行情归属的最新交易日 */
+  marketSessionDate: string | null;
+  /** 上一个有效交易日（含今日若已开市）的盈亏与日期 */
+  lastTradingDayDate: string | null;
+  lastTradingDayProfit: number;
+  lastTradingDayProfitRate: number;
   quotes: Map<string, Quote>;
 }
 
@@ -53,6 +68,95 @@ interface CodeFlows {
 const round2 = (v: number): number => Math.round((v + Number.EPSILON) * 100) / 100;
 const round4 = (v: number): number => Math.round((v + Number.EPSILON) * 10000) / 10000;
 
+/** 获取北京时间当前日期（YYYY-MM-DD） */
+export function getTodayCST(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+}
+
+/** 获取北京时间当前日期、星期与当日分钟数 */
+export function getNowCSTInfo(): { date: string; weekday: number; minutesOfDay: number } {
+  const now = new Date();
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(now);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const weekdayStr = parts.find((p) => p.type === 'weekday')?.value ?? 'Mon';
+  const weekdayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  const hour = parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10) % 24;
+  const minute = parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0', 10);
+
+  return {
+    date,
+    weekday: weekdayMap[weekdayStr] ?? 1,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
+/** 将 DB date / Date / ISO 字符串规范化为 YYYY-MM-DD（按北京时间） */
+export function normalizeDateStr(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m && !trimmed.includes('T')) return m[1];
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(parsed);
+    }
+    return null;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(value);
+  }
+  return null;
+}
+
+/** 解析腾讯行情 fields[30]（如 20261211150003 或 2026-12-11 15:00:03）为 YYYY-MM-DD */
+export function parseQuoteDate(quoteTime?: string): string | null {
+  if (!quoteTime) return null;
+  const compact = quoteTime.match(/^(\d{4})(\d{2})(\d{2})/);
+  if (compact) {
+    return `${compact[1]}-${compact[2]}-${compact[3]}`;
+  }
+  const dashed = quoteTime.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (dashed) {
+    return `${dashed[1]}-${dashed[2]}-${dashed[3]}`;
+  }
+  return null;
+}
+
+/** 根据今日有效数据日期与当前北京时间推断市场状态 */
+export function inferMarketStatus(effectiveProfitDate: string | null): MarketStatus {
+  const { date, weekday, minutesOfDay } = getNowCSTInfo();
+  if (weekday === 0 || weekday === 6) {
+    return 'weekend';
+  }
+  if (effectiveProfitDate === date) {
+    // A 股 15:05 后视为已收盘结算，盘中视为 trading
+    return minutesOfDay >= 15 * 60 + 5 ? 'settled' : 'trading';
+  }
+  // 工作日 09:25 集合竞价出价前视为盘前未开盘
+  if (minutesOfDay < 9 * 60 + 25) {
+    return 'pre_market';
+  }
+  // 工作日 09:25 后仍无当日行情（且非首次开户空数据），视为休市/节假日
+  return 'holiday';
+}
+
 /**
  * 账户资产核算服务
  *
@@ -63,8 +167,10 @@ const round4 = (v: number): number => Math.round((v + Number.EPSILON) * 10000) /
  *                + (现价 − 今日买入均价) × 今日买入数量
  *                + (今日卖出均价 − 昨收) × 今日卖出数量
  *
- * 这与「当前总资产 − 今日开盘前总资产」在数学上完全等价（无出入金的前提下），
- * 因此不再依赖 simulation_daily_snapshots 是否存在，也不会把持仓市值误当成盈亏。
+ * 交易日严格口径：
+ * - 通过腾讯行情 quoteTime（辅以上证 sh000001 会话探针）判定今日是否为有效交易日；
+ * - 若为非交易日（周末、法定节假日）或盘前（未产生今日行情），不把上个交易日的
+ *   (现价 − 昨收) 误记为今日盈亏，库中保留上个交易日的盈亏及 todayProfitDate 供展示参考。
  */
 @Injectable()
 export class AccountAssetsService {
@@ -73,7 +179,7 @@ export class AccountAssetsService {
   constructor(private readonly httpService: HttpService) {}
 
   /**
-   * 批量获取腾讯实时行情（含昨收）
+   * 批量获取腾讯实时行情（含昨收与行情日期）
    * @param tencentCodes 例如 sh510330、sz159915
    */
   async fetchQuotes(tencentCodes: string[]): Promise<Map<string, Quote>> {
@@ -109,6 +215,7 @@ export class AccountAssetsService {
           const fields = match[2].split('~');
           const price = parseFloat(fields[3]);
           const prevClose = parseFloat(fields[4]);
+          const quoteTime = fields[30] || '';
 
           // 停牌/无报价时跳过，交由调用方回退到持仓现存价格
           if (!Number.isFinite(price) || price <= 0) {
@@ -126,7 +233,8 @@ export class AccountAssetsService {
             low: parseFloat(fields[34]) || 0,
             changeAmount: parseFloat(fields[31]) || 0,
             changePercent: parseFloat(fields[32]) || 0,
-            quoteTime: fields[30] || '',
+            quoteTime,
+            quoteDate: parseQuoteDate(quoteTime),
           });
         }
       } catch (error) {
@@ -137,6 +245,23 @@ export class AccountAssetsService {
     }
 
     return result;
+  }
+
+  /**
+   * 从已拉取的行情集合中提取最新 A 股市场交易日（优先取上证探针 sh000001）
+   */
+  getMarketSessionDate(quotes: Map<string, Quote>): string | null {
+    const probeDate = quotes.get(MARKET_PROBE_CODE)?.quoteDate;
+    if (probeDate) {
+      return probeDate;
+    }
+    let latest: string | null = null;
+    for (const q of quotes.values()) {
+      if (q.quoteDate && (!latest || q.quoteDate > latest)) {
+        latest = q.quoteDate;
+      }
+    }
+    return latest;
   }
 
   /**
@@ -152,6 +277,7 @@ export class AccountAssetsService {
     quotes?: Map<string, Quote>,
   ): Promise<AccountAssetStats> {
     const accountId = account.id;
+    const todayCST = getTodayCST();
 
     // 1. 当前持仓
     const positions = await manager.find(SimulationPosition, {
@@ -159,12 +285,12 @@ export class AccountAssetsService {
       relations: { instrument: true },
     });
 
-    // 2. 今日成交（用于区分「昨仓」与「今日买入」，并统计当日费用）
+    // 2. 今日成交（按 Asia/Shanghai 日期统计，避免 DB 时区偏差）
     const todayTrades = await manager
       .createQueryBuilder(SimulationTrade, 't')
       .leftJoinAndSelect('t.instrument', 'i')
       .where('t.accountId = :accountId', { accountId })
-      .andWhere('t.tradeDate = CURRENT_DATE')
+      .andWhere('t.tradeDate = :todayCST', { todayCST })
       .getMany();
 
     // 3. 按标的汇总今日流水
@@ -203,9 +329,12 @@ export class AccountAssetsService {
       }
     }
 
-    // 4. 补齐缺失行情（今日已清仓的标的也需要昨收）
+    // 4. 补齐缺失行情（并附带 sh000001 探针以准确判定今日是否开市）
     const quoteMap = new Map<string, Quote>(quotes ?? []);
     const missing = [...flows.keys()].filter((code) => !quoteMap.has(code));
+    if (!quoteMap.has(MARKET_PROBE_CODE)) {
+      missing.push(MARKET_PROBE_CODE);
+    }
     if (missing.length > 0) {
       const fetched = await this.fetchQuotes(missing);
       for (const [code, quote] of fetched) {
@@ -213,14 +342,17 @@ export class AccountAssetsService {
       }
     }
 
+    // 判定今日是否为有效交易日（以腾讯行情真实日期为准）
+    const marketSessionDate = this.getMarketSessionDate(quoteMap);
+    const isMarketSessionToday = marketSessionDate === todayCST;
+
     // 5. 更新持仓快照字段 + 汇总持仓市值
     let positionValue = 0;
     for (const pos of positions) {
       const qty = Number(pos.quantity);
       const avgCost = Number(pos.avgCost);
-      const quote = pos.instrument?.tencentCode
-        ? quoteMap.get(pos.instrument.tencentCode)
-        : undefined;
+      const code = pos.instrument?.tencentCode;
+      const quote = code ? quoteMap.get(code) : undefined;
       const price = quote?.price ?? Number(pos.currentPrice);
       const marketValue = round2(price * qty);
 
@@ -233,63 +365,86 @@ export class AccountAssetsService {
 
       // T+1 可用数量：总持仓 − 今日买入（T+0 全部可用），保持库存值随口径正确
       const isT1 = pos.instrument?.tradingRule === 'T+1';
-      const boughtTodayQty = isT1 && pos.instrument?.tencentCode
-        ? (flows.get(pos.instrument.tencentCode)?.boughtQty ?? 0)
+      const boughtTodayQty = isT1 && code
+        ? (flows.get(code)?.boughtQty ?? 0)
         : 0;
       pos.availableQuantity = Math.max(0, qty - boughtTodayQty);
       pos.frozenQuantity = isT1 ? boughtTodayQty : 0;
 
-      // 持仓维度今日盈亏（不含费用）
-      const prevClose = quote?.prevClose ?? price;
-      const f = pos.instrument?.tencentCode
-        ? flows.get(pos.instrument.tencentCode)
-        : undefined;
-      let posToday = (price - prevClose) * (qty - (f?.boughtQty ?? 0));
-      if (f && f.boughtQty > 0) {
-        const avgBuyPrice = f.boughtAmount / f.boughtQty;
-        posToday += (price - avgBuyPrice) * f.boughtQty;
+      // 仅当今日为有效交易日（且行情日期为今日）时，才刷新持仓级今日盈亏
+      if (isMarketSessionToday) {
+        const quoteIsToday = !quote?.quoteDate || quote.quoteDate === todayCST;
+        const prevClose = quoteIsToday ? (quote?.prevClose ?? price) : price;
+        const f = code ? flows.get(code) : undefined;
+        let posToday = (price - prevClose) * (qty - (f?.boughtQty ?? 0));
+        if (f && f.boughtQty > 0) {
+          const avgBuyPrice = f.boughtAmount / f.boughtQty;
+          posToday += (price - avgBuyPrice) * f.boughtQty;
+        }
+        if (f && f.soldQty > 0) {
+          const avgSellPrice = f.soldAmount / f.soldQty;
+          posToday += (avgSellPrice - prevClose) * f.soldQty;
+        }
+        pos.todayProfit = round2(posToday);
+        pos.todayProfitDate = todayCST;
+      } else if (!pos.todayProfitDate && marketSessionDate) {
+        // 存量数据首次补齐所属交易日，不覆盖上交易日盈亏数值
+        pos.todayProfitDate = marketSessionDate;
       }
-      if (f && f.soldQty > 0) {
-        const avgSellPrice = f.soldAmount / f.soldQty;
-        posToday += (avgSellPrice - prevClose) * f.soldQty;
-      }
-      pos.todayProfit = round2(posToday);
     }
     positionValue = round2(positionValue);
 
-    // 6. 逐标的统计今日盈亏（含今日已清仓的标的）
-    let todayProfit = 0;
-    for (const [code, f] of flows) {
-      const quote = quoteMap.get(code);
-      const avgSellPrice = f.soldQty > 0 ? f.soldAmount / f.soldQty : 0;
-      // 无行情时降级：卖出成交价即现价；持仓部分按昨收=现价处理（不虚增盈亏）
-      const price = quote?.price ?? avgSellPrice;
-      const prevClose = quote?.prevClose ?? price;
-
-      let codeProfit = (price - prevClose) * (f.qtyHeld - f.boughtQty);
-      if (f.boughtQty > 0) {
-        const avgBuyPrice = f.boughtAmount / f.boughtQty;
-        codeProfit += (price - avgBuyPrice) * f.boughtQty;
-      }
-      if (f.soldQty > 0) {
-        codeProfit += (avgSellPrice - prevClose) * f.soldQty;
-      }
-      todayProfit += codeProfit;
-    }
-    todayProfit = round2(todayProfit - todayCommission);
-
-    // 7. 账户汇总
+    // 6. 账户汇总（总资产/总盈亏随时保持最新）
     const currentBalance = Number(account.currentBalance);
     const initialCapital = Number(account.initialCapital);
     const totalAssets = round2(currentBalance + positionValue);
-    const startAssets = round2(totalAssets - todayProfit);
 
     account.positionValue = positionValue;
     account.totalAssets = totalAssets;
     account.totalProfit = round2(totalAssets - initialCapital);
     account.totalProfitRate = initialCapital > 0 ? round4((account.totalProfit / initialCapital) * 100) : 0;
-    account.todayProfit = todayProfit;
-    account.todayProfitRate = startAssets > 0 ? round4((todayProfit / startAssets) * 100) : 0;
+
+    let displayTodayProfit = 0;
+    let displayTodayProfitRate = 0;
+    let startAssets = totalAssets;
+
+    if (isMarketSessionToday) {
+      // 今日有效开市：按昨收基准精确重算今日盈亏（含今日已清仓标的）
+      let todayProfit = 0;
+      for (const [code, f] of flows) {
+        const quote = quoteMap.get(code);
+        const avgSellPrice = f.soldQty > 0 ? f.soldAmount / f.soldQty : 0;
+        const price = quote?.price ?? avgSellPrice;
+        const quoteIsToday = !quote?.quoteDate || quote.quoteDate === todayCST;
+        const prevClose = quoteIsToday ? (quote?.prevClose ?? price) : price;
+
+        let codeProfit = (price - prevClose) * (f.qtyHeld - f.boughtQty);
+        if (f.boughtQty > 0) {
+          const avgBuyPrice = f.boughtAmount / f.boughtQty;
+          codeProfit += (price - avgBuyPrice) * f.boughtQty;
+        }
+        if (f.soldQty > 0) {
+          codeProfit += (avgSellPrice - prevClose) * f.soldQty;
+        }
+        todayProfit += codeProfit;
+      }
+      todayProfit = round2(todayProfit - todayCommission);
+      startAssets = round2(totalAssets - todayProfit);
+
+      account.todayProfit = todayProfit;
+      account.todayProfitRate = startAssets > 0 ? round4((todayProfit / startAssets) * 100) : 0;
+      account.todayProfitDate = todayCST;
+
+      displayTodayProfit = account.todayProfit;
+      displayTodayProfitRate = account.todayProfitRate;
+    } else {
+      // 非交易日或开盘前：保留上交易日盈亏与日期，不将其冒充为今日盈亏
+      if (!account.todayProfitDate && marketSessionDate && Number(account.todayProfit) !== 0) {
+        account.todayProfitDate = marketSessionDate;
+      }
+      displayTodayProfit = 0;
+      displayTodayProfitRate = 0;
+    }
 
     if (positions.length > 0) {
       await manager.save(SimulationPosition, positions);
@@ -301,9 +456,14 @@ export class AccountAssetsService {
       totalAssets,
       totalProfit: account.totalProfit,
       totalProfitRate: account.totalProfitRate,
-      todayProfit,
-      todayProfitRate: account.todayProfitRate,
+      todayProfit: displayTodayProfit,
+      todayProfitRate: displayTodayProfitRate,
       startAssets,
+      isTodayMarketActive: isMarketSessionToday,
+      marketSessionDate,
+      lastTradingDayDate: normalizeDateStr(account.todayProfitDate) || marketSessionDate,
+      lastTradingDayProfit: Number(account.todayProfit) || 0,
+      lastTradingDayProfitRate: Number(account.todayProfitRate) || 0,
       quotes: quoteMap,
     };
   }
