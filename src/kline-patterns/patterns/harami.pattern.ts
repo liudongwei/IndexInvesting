@@ -81,16 +81,16 @@ export class HaramiPatterns {
     if (currBottom < prevBottom - EPS || currTop > prevTop + EPS) return null;
     if (currBody >= prevBody * 0.5) return null;
 
+    const supportLevel = Math.min(previous.low, current.low);
     const confidence = this.calculateHaramiConfidence(prevBody, prevRange, currBody);
     return {
       patternType: 'bullish_harami',
       patternName: '看涨孕线',
       confidence,
       signal: 'buy',
-      description: `长阴线内孕育小阳线，空头动能衰减，潜在看涨反转信号。支撑位：${Math.min(previous.low, current.low).toFixed(2)}`,
+      description: `长阴线内孕育小阳线，空头动能衰减，潜在看涨反转信号。形态支撑：${supportLevel.toFixed(2)}`,
       metadata: {
-        supportLevel: Math.min(previous.low, current.low),
-        resistanceLevel: Math.max(previous.high, current.high),
+        supportLevel,
       },
     };
   }
@@ -123,16 +123,16 @@ export class HaramiPatterns {
     if (currBottom < prevBottom - EPS || currTop > prevTop + EPS) return null;
     if (currBody >= prevBody * 0.5) return null;
 
+    const resistanceLevel = Math.max(previous.high, current.high);
     const confidence = this.calculateHaramiConfidence(prevBody, prevRange, currBody);
     return {
       patternType: 'bearish_harami',
       patternName: '看跌孕线',
       confidence,
       signal: 'sell',
-      description: `长阳线内孕育小阴线，多头动能衰减，潜在看跌反转信号。阻挡位：${Math.max(previous.high, current.high).toFixed(2)}`,
+      description: `长阳线内孕育小阴线，多头动能衰减，潜在看跌反转信号。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
-        resistanceLevel: Math.max(previous.high, current.high),
-        supportLevel: Math.min(previous.low, current.low),
+        resistanceLevel,
       },
     };
   }
@@ -167,9 +167,11 @@ export class HaramiPatterns {
     const isPreviousBullish = isBullish(previous);
     const signal = isPreviousBullish ? 'sell' : 'buy';
     const patternName = isPreviousBullish ? '看跌十字孕线' : '看涨十字孕线';
+    const resistanceLevel = Math.max(previous.high, current.high);
+    const supportLevel = Math.min(previous.low, current.low);
     const description = isPreviousBullish
-      ? `长阳线内出现十字星，多头势能骤停，强看跌反转警示。阻挡位：${Math.max(previous.high, current.high).toFixed(2)}`
-      : `长阴线内出现十字星，空头势能骤停，强看涨反转警示。支撑位：${Math.min(previous.low, current.low).toFixed(2)}`;
+      ? `长阳线内出现十字星，多头势能骤停，强看跌反转警示。形态阻挡：${resistanceLevel.toFixed(2)}`
+      : `长阴线内出现十字星，空头势能骤停，强看涨反转警示。形态支撑：${supportLevel.toFixed(2)}`;
 
     const confidence = this.calculateHaramiDojiConfidence(prevBody, prevRange, currBody, currRange);
 
@@ -179,10 +181,7 @@ export class HaramiPatterns {
       confidence,
       signal,
       description,
-      metadata: {
-        resistanceLevel: Math.max(previous.high, current.high),
-        supportLevel: Math.min(previous.low, current.low),
-      },
+      metadata: isPreviousBullish ? { resistanceLevel } : { supportLevel },
     };
   }
 

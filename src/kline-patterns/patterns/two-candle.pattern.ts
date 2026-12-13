@@ -93,7 +93,6 @@ export class TwoCandlePatterns {
     if (currBody <= prevBody * 1.05) return null;
 
     const confidence = this.calculateEngulfingConfidence(prevBody, currBody);
-    const resistanceLevel = Math.max(current.high, previous.high);
     const supportLevel = Math.min(current.low, previous.low);
 
     return {
@@ -101,10 +100,9 @@ export class TwoCandlePatterns {
       patternName: '看涨吞没',
       confidence,
       signal: 'buy',
-      description: `阳线完整包裹前日阴线实体，多头反攻强劲。支撑位：${supportLevel.toFixed(2)}，阻挡位：${resistanceLevel.toFixed(2)}`,
+      description: `阳线完整包裹前日阴线实体，多头反攻强劲。形态支撑：${supportLevel.toFixed(2)}`,
       metadata: {
         supportLevel,
-        resistanceLevel,
       },
     };
   }
@@ -137,17 +135,15 @@ export class TwoCandlePatterns {
 
     const confidence = this.calculateEngulfingConfidence(prevBody, currBody);
     const resistanceLevel = Math.max(current.high, previous.high);
-    const supportLevel = Math.min(current.low, previous.low);
 
     return {
       patternType: 'bearish_engulfing',
       patternName: '看跌吞没',
       confidence,
       signal: 'sell',
-      description: `阴线完整包裹前日阳线实体，空头打压显著。阻挡位：${resistanceLevel.toFixed(2)}，支撑位：${supportLevel.toFixed(2)}`,
+      description: `阴线完整包裹前日阳线实体，空头打压显著。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
         resistanceLevel,
-        supportLevel,
       },
     };
   }
@@ -189,17 +185,15 @@ export class TwoCandlePatterns {
     );
 
     const resistanceLevel = Math.max(current.high, previous.high);
-    const supportLevel = previous.open;
 
     return {
       patternType: 'dark_cloud_cover',
       patternName: '乌云盖顶',
       confidence,
       signal: 'sell',
-      description: `${gapsAboveHigh ? '跳空越过前高后' : '高开于前收之上后'}收阴深入实体 ${(penetration * 100).toFixed(0)}%，看跌反转信号。阻挡位：${resistanceLevel.toFixed(2)}，支撑位：${supportLevel.toFixed(2)}`,
+      description: `${gapsAboveHigh ? '跳空越过前高后' : '高开于前收之上后'}收阴深入实体 ${(penetration * 100).toFixed(0)}%，看跌反转信号。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
         resistanceLevel,
-        supportLevel,
         gapsAboveHigh,
         penetration: Number(penetration.toFixed(4)),
       },
@@ -242,17 +236,15 @@ export class TwoCandlePatterns {
     );
 
     const supportLevel = Math.min(current.low, previous.low);
-    const resistanceLevel = previous.open;
 
     return {
       patternType: 'piercing_pattern',
       patternName: '刺透形态',
       confidence,
       signal: 'buy',
-      description: `${gapsBelowLow ? '跳空跌破前低后' : '低开于前收之下后'}收阳深入实体 ${(penetration * 100).toFixed(0)}%，看涨反转信号。支撑位：${supportLevel.toFixed(2)}，阻挡位：${resistanceLevel.toFixed(2)}`,
+      description: `${gapsBelowLow ? '跳空跌破前低后' : '低开于前收之下后'}收阳深入实体 ${(penetration * 100).toFixed(0)}%，看涨反转信号。形态支撑：${supportLevel.toFixed(2)}`,
       metadata: {
         supportLevel,
-        resistanceLevel,
         gapsBelowLow,
         penetration: Number(penetration.toFixed(4)),
       },
@@ -297,17 +289,15 @@ export class TwoCandlePatterns {
     if (third.open >= second.open) confidence += 0.05;
 
     const resistanceLevel = Math.max(third.high, second.high, first.high);
-    const supportLevel = Math.min(third.low, first.close);
 
     return {
       patternType: 'upside_gap_two_crows',
       patternName: '向上跳空两只乌鸦',
       confidence: Math.min(1, Number(confidence.toFixed(4))),
       signal: 'sell',
-      description: `高位向上跳空后连收两阴且第三日吞没第二日实体，顶部看跌反转信号。阻挡位：${resistanceLevel.toFixed(2)}，支撑位：${supportLevel.toFixed(2)}`,
+      description: `高位向上跳空后连收两阴且第三日吞没第二日实体，顶部看跌反转信号。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
         resistanceLevel,
-        supportLevel,
         gapExists,
       },
     };

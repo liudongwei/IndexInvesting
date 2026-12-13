@@ -117,17 +117,15 @@ export class ThreeCandlePatterns {
     if (thirdBody >= firstBody) confidence += 0.08;
 
     const supportLevel = Math.min(first.low, second.low, third.low);
-    const resistanceLevel = Math.max(first.high, third.high);
 
     return {
       patternType: requireDoji ? 'doji_morning_star' : 'morning_star',
       patternName: requireDoji ? '十字启明星' : '启明星',
       confidence: Math.min(1, Number(confidence.toFixed(4))),
       signal: 'buy',
-      description: `${requireDoji ? '阴线-低位十字星-阳线' : '阴线-低位小星线-阳线'}组合${hasDownGap ? '（含向下实体跳空）' : ''}，底部看涨反转信号。支撑位：${supportLevel.toFixed(2)}`,
+      description: `${requireDoji ? '阴线-低位十字星-阳线' : '阴线-低位小星线-阳线'}组合${hasDownGap ? '（含向下实体跳空）' : ''}，底部看涨反转信号。形态支撑：${supportLevel.toFixed(2)}`,
       metadata: {
         supportLevel,
-        resistanceLevel,
         hasGap: hasDownGap,
       },
     };
@@ -183,17 +181,15 @@ export class ThreeCandlePatterns {
     if (thirdBody >= firstBody) confidence += 0.08;
 
     const resistanceLevel = Math.max(first.high, second.high, third.high);
-    const supportLevel = Math.min(first.low, third.low);
 
     return {
       patternType: requireDoji ? 'doji_evening_star' : 'evening_star',
       patternName: requireDoji ? '十字黄昏之星' : '黄昏之星',
       confidence: Math.min(1, Number(confidence.toFixed(4))),
       signal: 'sell',
-      description: `${requireDoji ? '阳线-高位十字星-阴线' : '阳线-高位小星线-阴线'}组合${hasUpGap ? '（含向上实体跳空）' : ''}，顶部看跌反转信号。阻挡位：${resistanceLevel.toFixed(2)}`,
+      description: `${requireDoji ? '阳线-高位十字星-阴线' : '阳线-高位小星线-阴线'}组合${hasUpGap ? '（含向上实体跳空）' : ''}，顶部看跌反转信号。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
         resistanceLevel,
-        supportLevel,
         hasGap: hasUpGap,
       },
     };
@@ -233,15 +229,16 @@ export class ThreeCandlePatterns {
     const bodyRatio = avgRange > EPS ? avgBody / avgRange : 0.5;
     const confidence = Math.min(1, Number((0.62 + bodyRatio * 0.35).toFixed(4)));
 
+    const resistanceLevel = Math.max(first.high, second.high, third.high);
+
     return {
       patternType: 'three_black_crows',
       patternName: '三只乌鸦',
       confidence,
       signal: 'sell',
-      description: `连续三根实体饱满的阴线步步走低，空头主导。阻挡位：${first.high.toFixed(2)}`,
+      description: `连续三根实体饱满的阴线步步走低，空头主导。形态阻挡：${resistanceLevel.toFixed(2)}`,
       metadata: {
-        resistanceLevel: first.high,
-        supportLevel: third.low,
+        resistanceLevel,
       },
     };
   }
@@ -280,15 +277,16 @@ export class ThreeCandlePatterns {
     const bodyRatio = avgRange > EPS ? avgBody / avgRange : 0.5;
     const confidence = Math.min(1, Number((0.62 + bodyRatio * 0.35).toFixed(4)));
 
+    const supportLevel = Math.min(first.low, second.low, third.low);
+
     return {
       patternType: 'three_white_soldiers',
       patternName: '三个白兵',
       confidence,
       signal: 'buy',
-      description: `连续三根实体饱满的阳线稳步推升，多头强势。支撑位：${first.low.toFixed(2)}`,
+      description: `连续三根实体饱满的阳线稳步推升，多头强势。形态支撑：${supportLevel.toFixed(2)}`,
       metadata: {
-        supportLevel: first.low,
-        resistanceLevel: third.high,
+        supportLevel,
       },
     };
   }

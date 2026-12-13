@@ -24,6 +24,14 @@ interface CalculateResult {
     patternName: string;
     confidence: number;
     signal: 'buy' | 'sell' | 'neutral';
+    supportLevel?: number;
+    supportSource?: string;
+    supportLabel?: string;
+    supportDate?: string;
+    resistanceLevel?: number;
+    resistanceSource?: string;
+    resistanceLabel?: string;
+    resistanceDate?: string;
   } | null;
   allPatterns?: Array<{
     patternType: string;
@@ -33,7 +41,13 @@ interface CalculateResult {
     description?: string;
     metadata?: {
       supportLevel?: number;
+      supportSource?: string;
+      supportLabel?: string;
+      supportDate?: string;
       resistanceLevel?: number;
+      resistanceSource?: string;
+      resistanceLabel?: string;
+      resistanceDate?: string;
       [key: string]: any;
     };
   }>;
@@ -478,6 +492,50 @@ export function KLinePatternVerification() {
                             )}
                           </div>
                         </div>
+
+                        {/* 主形态关键支撑/阻挡位 */}
+                        {result.primaryPattern && (
+                          <div className="mt-3 pt-3 border-t border-blue-200/70 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <div className="flex items-center justify-between bg-white/80 rounded-md px-3 py-2 border border-sky-100">
+                              <span className="text-sky-700 font-medium">
+                                支撑位
+                                {result.primaryPattern.supportLabel && (
+                                  <span className="ml-1.5 font-normal text-gray-500">
+                                    ({result.primaryPattern.supportLabel}
+                                    {result.primaryPattern.supportDate
+                                      ? ` · ${result.primaryPattern.supportDate.slice(5, 10)}`
+                                      : ''}
+                                    )
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono font-semibold text-gray-900">
+                                {typeof result.primaryPattern.supportLevel === 'number'
+                                  ? result.primaryPattern.supportLevel.toFixed(2)
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between bg-white/80 rounded-md px-3 py-2 border border-amber-100">
+                              <span className="text-amber-700 font-medium">
+                                阻挡位
+                                {result.primaryPattern.resistanceLabel && (
+                                  <span className="ml-1.5 font-normal text-gray-500">
+                                    ({result.primaryPattern.resistanceLabel}
+                                    {result.primaryPattern.resistanceDate
+                                      ? ` · ${result.primaryPattern.resistanceDate.slice(5, 10)}`
+                                      : ''}
+                                    )
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono font-semibold text-gray-900">
+                                {typeof result.primaryPattern.resistanceLevel === 'number'
+                                  ? result.primaryPattern.resistanceLevel.toFixed(2)
+                                  : '—'}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* 所有检测到的形态 */}
@@ -501,26 +559,48 @@ export function KLinePatternVerification() {
                                     {pattern.patternName}
                                   </p>
 
-                                  {/* 显示支撑位和阻挡位 */}
+                                  {/* 显示支撑位和阻挡位（含来源标签与波段日期） */}
                                   {(typeof supportLevel === 'number' ||
-                                    typeof resistanceLevel === 'number') && (
+                                    typeof resistanceLevel === 'number' ||
+                                    pattern.metadata?.supportLabel ||
+                                    pattern.metadata?.resistanceLabel) && (
                                     <div className="mt-2 space-y-1">
-                                      {typeof supportLevel === 'number' && (
-                                        <div className="flex items-center justify-between text-xs">
-                                          <span className="text-sky-600 font-medium">支撑位</span>
-                                          <span className="text-gray-700">
-                                            {supportLevel.toFixed(2)}
-                                          </span>
-                                        </div>
-                                      )}
-                                      {typeof resistanceLevel === 'number' && (
-                                        <div className="flex items-center justify-between text-xs">
-                                          <span className="text-amber-600 font-medium">阻挡位</span>
-                                          <span className="text-gray-700">
-                                            {resistanceLevel.toFixed(2)}
-                                          </span>
-                                        </div>
-                                      )}
+                                      <div className="flex items-center justify-between text-xs gap-2">
+                                        <span className="text-sky-600 font-medium truncate">
+                                          支撑位
+                                          {pattern.metadata?.supportLabel && (
+                                            <span className="ml-1 font-normal text-gray-400">
+                                              {pattern.metadata.supportLabel}
+                                              {pattern.metadata?.supportDate
+                                                ? ` ${pattern.metadata.supportDate.slice(5, 10)}`
+                                                : ''}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="font-mono text-gray-800 shrink-0">
+                                          {typeof supportLevel === 'number'
+                                            ? supportLevel.toFixed(2)
+                                            : '—'}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between text-xs gap-2">
+                                        <span className="text-amber-600 font-medium truncate">
+                                          阻挡位
+                                          {pattern.metadata?.resistanceLabel && (
+                                            <span className="ml-1 font-normal text-gray-400">
+                                              {pattern.metadata.resistanceLabel}
+                                              {pattern.metadata?.resistanceDate
+                                                ? ` ${pattern.metadata.resistanceDate.slice(5, 10)}`
+                                                : ''}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="font-mono text-gray-800 shrink-0">
+                                          {typeof resistanceLevel === 'number'
+                                            ? resistanceLevel.toFixed(2)
+                                            : '—'}
+                                        </span>
+                                      </div>
                                     </div>
                                   )}
 

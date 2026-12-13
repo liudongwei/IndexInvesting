@@ -21,7 +21,13 @@ export interface PatternResult {
   description?: string;     // 形态描述
   metadata?: {              // 元数据（可选）
     supportLevel?: number;  // 支撑位
+    supportSource?: string; // 支撑位来源 (pattern / swing_60d / swing_120d / swing_250d / range_250d / breakdown_low)
+    supportLabel?: string;  // 支撑位来源中文标签
+    supportDate?: string;   // 波段支撑位发生日期
     resistanceLevel?: number; // 阻挡位
+    resistanceSource?: string; // 阻挡位来源 (pattern / swing_60d / swing_120d / swing_250d / range_250d / breakout_high)
+    resistanceLabel?: string;  // 阻挡位来源中文标签
+    resistanceDate?: string;   // 波段阻挡位发生日期
     [key: string]: any;     // 其他元数据字段
   };
 }

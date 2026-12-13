@@ -13,6 +13,7 @@ import { TwoCandlePatterns } from './patterns/two-candle.pattern';
 import { ThreeCandlePatterns } from './patterns/three-candle.pattern';
 import { HaramiPatterns } from './patterns/harami.pattern';
 import { MarketPositionClassifier, PositionAnalysis } from './patterns/market-position.classifier';
+import { enrichPatternWithKeyLevels } from './patterns/support-resistance.util';
 
 /**
  * K线形态分析主服务
@@ -51,11 +52,14 @@ export class KLinePatternService {
     tradeDate: Date,
     isRealtime: boolean = false,
     saveToDb: boolean = true,
+    preloadedCandlesDesc?: Candle[],
   ): Promise<KLineAnalysisResult | null> {
     try {
-      // 获取历史K线数据：400根用于阶段位置（regime 最长 MA200 + 120根通道），
-      // 最近100根用于趋势判断与形态识别（保持原有行为不变）
-      let candles = await this.getHistoricalCandles(indexId, tradeDate, 400);
+      // 获取历史K线数据：400根用于阶段位置（regime 最长 MA200 + 120根通道）与分层波段支撑/阻挡（60/120/250日），
+      // 最近100根用于趋势判断与形态识别
+      let candles = preloadedCandlesDesc
+        ? preloadedCandlesDesc
+        : await this.getHistoricalCandles(indexId, tradeDate, 400);
 
       if (!candles || candles.length < 3) {
         this.logger.warn(`指数 ${indexId} 在 ${tradeDate} 的数据不足`);
@@ -121,8 +125,11 @@ export class KLinePatternService {
 
       patterns.push(...singlePatterns, ...doublePatterns, ...triplePatterns, ...haramiPatterns);
 
+      // 2.2 方案A：基于全量历史（最多400根）注入形态结构位 + 分层回溯波段位（60日→120日→250日）
+      const enriched = patterns.map((p) => enrichPatternWithKeyLevels(p, candles));
+
       // 2.5 按所处市场阶段位置对形态置信度做降权/保留（不删除、不翻转信号）
-      const reweighted = patterns.map(p => this.applyPositionWeighting(p, position));
+      const reweighted = enriched.map(p => this.applyPositionWeighting(p, position));
 
       // 按置信度排序，取最高置信度的形态作为主要形态
       reweighted.sort((a, b) => b.confidence - a.confidence);
@@ -318,6 +325,14 @@ export class KLinePatternService {
                   patternName: analysisResult.primaryPattern.patternName,
                   confidence: analysisResult.primaryPattern.confidence,
                   signal: analysisResult.primaryPattern.signal,
+                  supportLevel: analysisResult.primaryPattern.metadata?.supportLevel,
+                  supportSource: analysisResult.primaryPattern.metadata?.supportSource,
+                  supportLabel: analysisResult.primaryPattern.metadata?.supportLabel,
+                  supportDate: analysisResult.primaryPattern.metadata?.supportDate,
+                  resistanceLevel: analysisResult.primaryPattern.metadata?.resistanceLevel,
+                  resistanceSource: analysisResult.primaryPattern.metadata?.resistanceSource,
+                  resistanceLabel: analysisResult.primaryPattern.metadata?.resistanceLabel,
+                  resistanceDate: analysisResult.primaryPattern.metadata?.resistanceDate,
                 }
               : null,
             allPatterns: analysisResult.patterns.map((p) => ({
@@ -569,7 +584,15 @@ export class KLinePatternService {
         trendDescription: result.trendState,
         marketPosition: result.marketPosition ?? 'unknown',
         positionDescription: result.positionDescription,
-        channelPosition: result.channelPosition ?? null
+        channelPosition: result.channelPosition ?? null,
+        supportLevel: result.primaryPattern.metadata?.supportLevel ?? null,
+        supportSource: result.primaryPattern.metadata?.supportSource ?? null,
+        supportLabel: result.primaryPattern.metadata?.supportLabel ?? null,
+        supportDate: result.primaryPattern.metadata?.supportDate ?? null,
+        resistanceLevel: result.primaryPattern.metadata?.resistanceLevel ?? null,
+        resistanceSource: result.primaryPattern.metadata?.resistanceSource ?? null,
+        resistanceLabel: result.primaryPattern.metadata?.resistanceLabel ?? null,
+        resistanceDate: result.primaryPattern.metadata?.resistanceDate ?? null,
       },
       isRealtime
     };

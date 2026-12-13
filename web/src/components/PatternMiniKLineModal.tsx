@@ -22,6 +22,14 @@ export interface PatternPreviewTarget {
     patternName: string;
     confidence: number;
     signal: 'buy' | 'sell' | 'neutral';
+    supportLevel?: number;
+    supportSource?: string;
+    supportLabel?: string;
+    supportDate?: string;
+    resistanceLevel?: number;
+    resistanceSource?: string;
+    resistanceLabel?: string;
+    resistanceDate?: string;
   } | null;
   allPatterns?: Array<{
     patternType: string;
@@ -31,7 +39,13 @@ export interface PatternPreviewTarget {
     description?: string;
     metadata?: {
       supportLevel?: number;
+      supportSource?: string;
+      supportLabel?: string;
+      supportDate?: string;
       resistanceLevel?: number;
+      resistanceSource?: string;
+      resistanceLabel?: string;
+      resistanceDate?: string;
       [key: string]: any;
     };
   }>;
@@ -43,11 +57,12 @@ interface Props {
   onClose: () => void;
 }
 
+// 与后端 patternType 保持 100% 严格一致
 const THREE_BAR_TYPES = new Set([
   'morning_star',
-  'morning_doji_star',
+  'doji_morning_star',
   'evening_star',
-  'evening_doji_star',
+  'doji_evening_star',
   'three_white_soldiers',
   'three_black_crows',
   'upside_gap_two_crows',
@@ -58,7 +73,8 @@ const TWO_BAR_TYPES = new Set([
   'bearish_engulfing',
   'dark_cloud_cover',
   'piercing_pattern',
-  'harami',
+  'bullish_harami',
+  'bearish_harami',
   'harami_doji',
 ]);
 
@@ -93,6 +109,11 @@ function getSignalLabel(signal?: string) {
   }
 }
 
+function formatShortDate(d?: string): string {
+  if (!d) return '';
+  return d.length >= 10 ? d.slice(5, 10) : d;
+}
+
 export function PatternMiniKLineModal({ target, onClose }: Props) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -111,22 +132,35 @@ export function PatternMiniKLineModal({ target, onClose }: Props) {
 
   const candles = target?.recentCandles ?? [];
 
-  const { supportLevel, resistanceLevel } = useMemo(() => {
-    if (!target?.allPatterns || target.allPatterns.length === 0) {
-      return { supportLevel: undefined, resistanceLevel: undefined };
-    }
-    const primaryType = target.primaryPattern?.patternType;
+  const levelInfo = useMemo(() => {
+    const primary = target?.primaryPattern;
     const primaryObj =
-      target.allPatterns.find((p) => p.patternType === primaryType) ?? target.allPatterns[0];
+      target?.allPatterns?.find((p) => p.patternType === primary?.patternType) ??
+      target?.allPatterns?.[0];
+    const meta = primaryObj?.metadata;
+
+    const supportLevel =
+      typeof primary?.supportLevel === 'number'
+        ? primary.supportLevel
+        : typeof meta?.supportLevel === 'number'
+        ? meta.supportLevel
+        : undefined;
+    const resistanceLevel =
+      typeof primary?.resistanceLevel === 'number'
+        ? primary.resistanceLevel
+        : typeof meta?.resistanceLevel === 'number'
+        ? meta.resistanceLevel
+        : undefined;
+
     return {
-      supportLevel:
-        typeof primaryObj?.metadata?.supportLevel === 'number'
-          ? primaryObj.metadata.supportLevel
-          : undefined,
-      resistanceLevel:
-        typeof primaryObj?.metadata?.resistanceLevel === 'number'
-          ? primaryObj.metadata.resistanceLevel
-          : undefined,
+      supportLevel,
+      supportLabel: primary?.supportLabel ?? meta?.supportLabel,
+      supportDate: primary?.supportDate ?? meta?.supportDate,
+      supportSource: primary?.supportSource ?? meta?.supportSource,
+      resistanceLevel,
+      resistanceLabel: primary?.resistanceLabel ?? meta?.resistanceLabel,
+      resistanceDate: primary?.resistanceDate ?? meta?.resistanceDate,
+      resistanceSource: primary?.resistanceSource ?? meta?.resistanceSource,
     };
   }, [target]);
 
@@ -138,29 +172,39 @@ export function PatternMiniKLineModal({ target, onClose }: Props) {
   const highlightCount = getHighlightCount(target.primaryPattern?.patternType);
   const highlightStart = Math.max(0, candles.length - highlightCount);
 
-  // SVG 坐标系尺寸
-  const svgW = 760;
-  const svgH = 300;
+  // SVG 坐标系尺寸（右轴加宽至 88px 以容纳精确两位小数标签）
+  const svgW = 780;
+  const svgH = 310;
   const padL = 16;
-  const padR = 72;
-  const padT = 20;
+  const padR = 88;
+  const padT = 22;
   const padB = 34;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padT - padB;
 
-  const priceCandidates: number[] = [];
-  for (const c of candles) {
-    priceCandidates.push(c.high, c.low);
-  }
-  if (typeof supportLevel === 'number' && Number.isFinite(supportLevel)) {
-    priceCandidates.push(supportLevel);
-  }
-  if (typeof resistanceLevel === 'number' && Number.isFinite(resistanceLevel)) {
-    priceCandidates.push(resistanceLevel);
-  }
+  const candleMin = candles.length > 0 ? Math.min(...candles.map((c) => c.low)) : 0;
+  const candleMax = candles.length > 0 ? Math.max(...candles.map((c) => c.high)) : 100;
+  const candleSpan = Math.max(candleMax - candleMin, candleMax * 0.01, 1e-4);
 
-  const rawMin = priceCandidates.length > 0 ? Math.min(...priceCandidates) : 0;
-  const rawMax = priceCandidates.length > 0 ? Math.max(...priceCandidates) : 100;
+  // 远期波段位保护：仅当支撑/阻挡在 20 日区间外扩 65% 以内时纳入图内绘制；过远则以边缘提示条展示，避免压扁 K 线
+  const { supportLevel, resistanceLevel } = levelInfo;
+  const supportInView =
+    typeof supportLevel === 'number' &&
+    Number.isFinite(supportLevel) &&
+    supportLevel >= candleMin - candleSpan * 0.65 &&
+    supportLevel <= candleMax + candleSpan * 0.65;
+  const resistanceInView =
+    typeof resistanceLevel === 'number' &&
+    Number.isFinite(resistanceLevel) &&
+    resistanceLevel >= candleMin - candleSpan * 0.65 &&
+    resistanceLevel <= candleMax + candleSpan * 0.65;
+
+  const priceCandidates: number[] = [candleMin, candleMax];
+  if (supportInView && supportLevel !== undefined) priceCandidates.push(supportLevel);
+  if (resistanceInView && resistanceLevel !== undefined) priceCandidates.push(resistanceLevel);
+
+  const rawMin = Math.min(...priceCandidates);
+  const rawMax = Math.max(...priceCandidates);
   const span = Math.max(rawMax - rawMin, rawMax * 0.01, 1e-4);
   const minP = rawMin - span * 0.08;
   const maxP = rawMax + span * 0.08;
@@ -170,12 +214,26 @@ export function PatternMiniKLineModal({ target, onClose }: Props) {
   const candleW = Math.max(6, Math.min(22, stepX * 0.62));
   const xCenter = (idx: number) => padL + (idx + 0.5) * stepX;
 
+  // 右侧「支 / 阻」标签防重叠计算
+  let supBadgeY = supportInView && supportLevel !== undefined ? yOf(supportLevel) : null;
+  let resBadgeY = resistanceInView && resistanceLevel !== undefined ? yOf(resistanceLevel) : null;
+  const minBadgeGap = 20;
+  if (supBadgeY !== null && resBadgeY !== null && Math.abs(supBadgeY - resBadgeY) < minBadgeGap) {
+    const mid = (supBadgeY + resBadgeY) / 2;
+    const resAbove = resBadgeY <= supBadgeY;
+    resBadgeY = resAbove ? mid - minBadgeGap / 2 : mid + minBadgeGap / 2;
+    supBadgeY = resAbove ? mid + minBadgeGap / 2 : mid - minBadgeGap / 2;
+  }
+  const clampBadgeY = (y: number) => Math.max(padT + 10, Math.min(padT + plotH - 10, y));
+  if (supBadgeY !== null) supBadgeY = clampBadgeY(supBadgeY);
+  if (resBadgeY !== null) resBadgeY = clampBadgeY(resBadgeY);
+
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
     const price = maxP - t * (maxP - minP);
     return { y: padT + t * plotH, price };
   });
 
-  // 选中 K 线的几何拆解（辅助人工验证形态条件）
+  // 选中 K 线的几何拆解
   const metrics = (() => {
     if (!activeCandle) return null;
     const range = Math.max(activeCandle.high - activeCandle.low, 0);
@@ -256,9 +314,58 @@ export function PatternMiniKLineModal({ target, onClose }: Props) {
           </button>
         </div>
 
+        {/* 关键位摘要条（清晰标示形态位 / 远期波段位 / 突破新高新低） */}
+        {(supportLevel !== undefined ||
+          resistanceLevel !== undefined ||
+          levelInfo.supportSource === 'breakdown_low' ||
+          levelInfo.resistanceSource === 'breakout_high') && (
+          <div className="px-5 py-2 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="font-semibold text-sky-700">支撑位</span>
+              {supportLevel !== undefined ? (
+                <>
+                  <span className="font-mono font-semibold text-gray-900">
+                    {supportLevel.toFixed(2)}
+                  </span>
+                  <span className="text-gray-500">
+                    ({levelInfo.supportLabel || '支撑'}
+                    {levelInfo.supportDate ? ` · ${formatShortDate(levelInfo.supportDate)}` : ''}
+                    {!supportInView ? ' · 图外远期' : ''})
+                  </span>
+                </>
+              ) : (
+                <span className="text-gray-500">
+                  — ({levelInfo.supportLabel || '无近期前低'})
+                </span>
+              )}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="font-semibold text-amber-700">阻挡位</span>
+              {resistanceLevel !== undefined ? (
+                <>
+                  <span className="font-mono font-semibold text-gray-900">
+                    {resistanceLevel.toFixed(2)}
+                  </span>
+                  <span className="text-gray-500">
+                    ({levelInfo.resistanceLabel || '阻挡'}
+                    {levelInfo.resistanceDate
+                      ? ` · ${formatShortDate(levelInfo.resistanceDate)}`
+                      : ''}
+                    {!resistanceInView ? ' · 图外远期' : ''})
+                  </span>
+                </>
+              ) : (
+                <span className="text-gray-500">
+                  — ({levelInfo.resistanceLabel || '无近期前高'})
+                </span>
+              )}
+            </span>
+          </div>
+        )}
+
         {/* 悬浮 K 线实时读数条 */}
         {activeCandle && metrics && (
-          <div className="px-5 py-2.5 bg-white border-b border-gray-100 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+          <div className="px-5 py-2 bg-white border-b border-gray-100 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
             <span className="font-semibold text-gray-800">{activeCandle.date}</span>
             <span className="text-gray-600">
               开 <strong className="text-gray-900">{activeCandle.open.toFixed(2)}</strong>
@@ -305,186 +412,202 @@ export function PatternMiniKLineModal({ target, onClose }: Props) {
           {candles.length === 0 ? (
             <div className="py-12 text-center text-sm text-gray-500">暂无 K 线数据</div>
           ) : (
-            <svg
-              viewBox={`0 0 ${svgW} ${svgH}`}
-              className="w-full h-auto select-none"
-              onMouseLeave={() => setHoverIdx(null)}
-            >
-              {/* 形态区间淡黄高亮背景 */}
-              <rect
-                x={padL + highlightStart * stepX}
-                y={padT}
-                width={(candles.length - highlightStart) * stepX}
-                height={plotH}
-                fill="#fef3c7"
-                opacity={0.55}
-                rx={4}
-              />
-
-              {/* 网格线与右侧价格刻度 */}
-              {yTicks.map((tick, i) => (
-                <g key={i}>
-                  <line
-                    x1={padL}
-                    x2={svgW - padR}
-                    y1={tick.y}
-                    y2={tick.y}
-                    stroke="#e5e7eb"
-                    strokeDasharray="3 3"
-                  />
-                  <text
-                    x={svgW - padR + 6}
-                    y={tick.y + 4}
-                    fontSize={11}
-                    fill="#6b7280"
-                  >
-                    {tick.price.toFixed(2)}
-                  </text>
-                </g>
-              ))}
-
-              {/* 支撑位虚线 */}
-              {typeof supportLevel === 'number' && Number.isFinite(supportLevel) && (
-                <g>
-                  <line
-                    x1={padL}
-                    x2={svgW - padR}
-                    y1={yOf(supportLevel)}
-                    y2={yOf(supportLevel)}
-                    stroke="#0284c7"
-                    strokeWidth={1.3}
-                    strokeDasharray="5 4"
-                  />
-                  <rect
-                    x={svgW - padR + 2}
-                    y={yOf(supportLevel) - 9}
-                    width={66}
-                    height={18}
-                    rx={3}
-                    fill="#0284c7"
-                  />
-                  <text
-                    x={svgW - padR + 6}
-                    y={yOf(supportLevel) + 4}
-                    fontSize={10}
-                    fill="#ffffff"
-                    fontWeight="600"
-                  >
-                    支 {supportLevel.toFixed(1)}
-                  </text>
-                </g>
+            <>
+              {/* 远期图外阻挡提示芯片（防止压扁 20 日 K 线） */}
+              {resistanceLevel !== undefined && !resistanceInView && (
+                <div className="mb-1.5 flex justify-end">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-amber-50 text-amber-800 border border-amber-200">
+                    ↑ 远期阻挡 {resistanceLevel.toFixed(2)}（{levelInfo.resistanceLabel}
+                    {levelInfo.resistanceDate
+                      ? ` · ${formatShortDate(levelInfo.resistanceDate)}`
+                      : ''}
+                    ）
+                  </span>
+                </div>
               )}
 
-              {/* 阻挡位虚线 */}
-              {typeof resistanceLevel === 'number' && Number.isFinite(resistanceLevel) && (
-                <g>
-                  <line
-                    x1={padL}
-                    x2={svgW - padR}
-                    y1={yOf(resistanceLevel)}
-                    y2={yOf(resistanceLevel)}
-                    stroke="#d97706"
-                    strokeWidth={1.3}
-                    strokeDasharray="5 4"
-                  />
-                  <rect
-                    x={svgW - padR + 2}
-                    y={yOf(resistanceLevel) - 9}
-                    width={66}
-                    height={18}
-                    rx={3}
-                    fill="#d97706"
-                  />
-                  <text
-                    x={svgW - padR + 6}
-                    y={yOf(resistanceLevel) + 4}
-                    fontSize={10}
-                    fill="#ffffff"
-                    fontWeight="600"
-                  >
-                    阻 {resistanceLevel.toFixed(1)}
-                  </text>
-                </g>
-              )}
-
-              {/* 悬停竖直准星 */}
-              {activeIdx >= 0 && (
-                <line
-                  x1={xCenter(activeIdx)}
-                  x2={xCenter(activeIdx)}
-                  y1={padT}
-                  y2={padT + plotH}
-                  stroke="#94a3b8"
-                  strokeDasharray="2 2"
+              <svg
+                viewBox={`0 0 ${svgW} ${svgH}`}
+                className="w-full h-auto select-none"
+                onMouseLeave={() => setHoverIdx(null)}
+              >
+                {/* 形态区间淡黄高亮背景 */}
+                <rect
+                  x={padL + highlightStart * stepX}
+                  y={padT}
+                  width={(candles.length - highlightStart) * stepX}
+                  height={plotH}
+                  fill="#fef3c7"
+                  opacity={0.55}
+                  rx={4}
                 />
-              )}
 
-              {/* 蜡烛图实体与影线（A股红涨绿跌） */}
-              {candles.map((c, idx) => {
-                const cx = xCenter(idx);
-                const isUp = c.close > c.open;
-                const isFlat = Math.abs(c.close - c.open) < 1e-6;
-                const color = isFlat ? '#4b5563' : isUp ? '#dc2626' : '#16a34a';
-                const yHigh = yOf(c.high);
-                const yLow = yOf(c.low);
-                const yTop = yOf(Math.max(c.open, c.close));
-                const yBot = yOf(Math.min(c.open, c.close));
-                const bodyH = Math.max(yBot - yTop, isFlat ? 1.8 : 2);
-                const isPatternBar = idx >= highlightStart;
-
-                return (
-                  <g
-                    key={c.date + idx}
-                    className="cursor-crosshair"
-                    onMouseEnter={() => setHoverIdx(idx)}
-                  >
-                    {/* 隐形热区方便悬浮 */}
-                    <rect
-                      x={padL + idx * stepX}
-                      y={padT}
-                      width={stepX}
-                      height={plotH}
-                      fill="transparent"
-                    />
-                    {/* 上下影线 */}
+                {/* 网格线与右侧价格刻度 */}
+                {yTicks.map((tick, i) => (
+                  <g key={i}>
                     <line
-                      x1={cx}
-                      x2={cx}
-                      y1={yHigh}
-                      y2={yLow}
-                      stroke={color}
-                      strokeWidth={isPatternBar ? 1.8 : 1.3}
+                      x1={padL}
+                      x2={svgW - padR}
+                      y1={tick.y}
+                      y2={tick.y}
+                      stroke="#e5e7eb"
+                      strokeDasharray="3 3"
                     />
-                    {/* 实体 */}
-                    <rect
-                      x={cx - candleW / 2}
-                      y={yTop}
-                      width={candleW}
-                      height={bodyH}
-                      fill={color}
-                      stroke={isPatternBar ? '#1f2937' : color}
-                      strokeWidth={isPatternBar ? 0.6 : 0}
-                      rx={1}
-                    />
-                    {/* X 轴日期标签（首尾 + 每隔 4 根） */}
-                    {(idx === 0 ||
-                      idx === candles.length - 1 ||
-                      (candles.length > 6 && idx % 4 === 0 && idx < candles.length - 2)) && (
-                      <text
-                        x={cx}
-                        y={svgH - 10}
-                        textAnchor="middle"
-                        fontSize={10}
-                        fill={idx === candles.length - 1 ? '#111827' : '#6b7280'}
-                        fontWeight={idx === candles.length - 1 ? '600' : '400'}
-                      >
-                        {c.date.slice(5)}
-                      </text>
-                    )}
+                    <text x={svgW - padR + 6} y={tick.y + 4} fontSize={11} fill="#6b7280">
+                      {tick.price.toFixed(2)}
+                    </text>
                   </g>
-                );
-              })}
-            </svg>
+                ))}
+
+                {/* 支撑位虚线与防重叠右侧标签 */}
+                {supportInView && supportLevel !== undefined && supBadgeY !== null && (
+                  <g>
+                    <line
+                      x1={padL}
+                      x2={svgW - padR}
+                      y1={yOf(supportLevel)}
+                      y2={yOf(supportLevel)}
+                      stroke="#0284c7"
+                      strokeWidth={1.3}
+                      strokeDasharray="5 4"
+                    />
+                    <rect
+                      x={svgW - padR + 2}
+                      y={supBadgeY - 9}
+                      width={82}
+                      height={18}
+                      rx={3}
+                      fill="#0284c7"
+                    />
+                    <text
+                      x={svgW - padR + 6}
+                      y={supBadgeY + 4}
+                      fontSize={10}
+                      fill="#ffffff"
+                      fontWeight="600"
+                    >
+                      支 {supportLevel.toFixed(2)}
+                    </text>
+                  </g>
+                )}
+
+                {/* 阻挡位虚线与防重叠右侧标签 */}
+                {resistanceInView && resistanceLevel !== undefined && resBadgeY !== null && (
+                  <g>
+                    <line
+                      x1={padL}
+                      x2={svgW - padR}
+                      y1={yOf(resistanceLevel)}
+                      y2={yOf(resistanceLevel)}
+                      stroke="#d97706"
+                      strokeWidth={1.3}
+                      strokeDasharray="5 4"
+                    />
+                    <rect
+                      x={svgW - padR + 2}
+                      y={resBadgeY - 9}
+                      width={82}
+                      height={18}
+                      rx={3}
+                      fill="#d97706"
+                    />
+                    <text
+                      x={svgW - padR + 6}
+                      y={resBadgeY + 4}
+                      fontSize={10}
+                      fill="#ffffff"
+                      fontWeight="600"
+                    >
+                      阻 {resistanceLevel.toFixed(2)}
+                    </text>
+                  </g>
+                )}
+
+                {/* 悬停竖直准星 */}
+                {activeIdx >= 0 && (
+                  <line
+                    x1={xCenter(activeIdx)}
+                    x2={xCenter(activeIdx)}
+                    y1={padT}
+                    y2={padT + plotH}
+                    stroke="#94a3b8"
+                    strokeDasharray="2 2"
+                  />
+                )}
+
+                {/* 蜡烛图实体与影线（A股红涨绿跌） */}
+                {candles.map((c, idx) => {
+                  const cx = xCenter(idx);
+                  const isUp = c.close > c.open;
+                  const isFlat = Math.abs(c.close - c.open) < 1e-6;
+                  const color = isFlat ? '#4b5563' : isUp ? '#dc2626' : '#16a34a';
+                  const yHigh = yOf(c.high);
+                  const yLow = yOf(c.low);
+                  const yTop = yOf(Math.max(c.open, c.close));
+                  const yBot = yOf(Math.min(c.open, c.close));
+                  const bodyH = Math.max(yBot - yTop, isFlat ? 1.8 : 2);
+                  const isPatternBar = idx >= highlightStart;
+
+                  return (
+                    <g
+                      key={c.date + idx}
+                      className="cursor-crosshair"
+                      onMouseEnter={() => setHoverIdx(idx)}
+                    >
+                      <rect
+                        x={padL + idx * stepX}
+                        y={padT}
+                        width={stepX}
+                        height={plotH}
+                        fill="transparent"
+                      />
+                      <line
+                        x1={cx}
+                        x2={cx}
+                        y1={yHigh}
+                        y2={yLow}
+                        stroke={color}
+                        strokeWidth={isPatternBar ? 1.8 : 1.3}
+                      />
+                      <rect
+                        x={cx - candleW / 2}
+                        y={yTop}
+                        width={candleW}
+                        height={bodyH}
+                        fill={color}
+                        stroke={isPatternBar ? '#1f2937' : color}
+                        strokeWidth={isPatternBar ? 0.6 : 0}
+                        rx={1}
+                      />
+                      {(idx === 0 ||
+                        idx === candles.length - 1 ||
+                        (candles.length > 6 && idx % 4 === 0 && idx < candles.length - 2)) && (
+                        <text
+                          x={cx}
+                          y={svgH - 10}
+                          textAnchor="middle"
+                          fontSize={10}
+                          fill={idx === candles.length - 1 ? '#111827' : '#6b7280'}
+                          fontWeight={idx === candles.length - 1 ? '600' : '400'}
+                        >
+                          {c.date.slice(5)}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* 远期图外支撑提示芯片 */}
+              {supportLevel !== undefined && !supportInView && (
+                <div className="mt-1.5 flex justify-end">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-sky-50 text-sky-800 border border-sky-200">
+                    ↓ 远期支撑 {supportLevel.toFixed(2)}（{levelInfo.supportLabel}
+                    {levelInfo.supportDate ? ` · ${formatShortDate(levelInfo.supportDate)}` : ''}）
+                  </span>
+                </div>
+              )}
+            </>
           )}
         </div>
 

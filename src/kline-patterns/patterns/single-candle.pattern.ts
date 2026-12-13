@@ -181,12 +181,11 @@ export class SingleCandlePatterns {
       confidence,
       signal: bullish ? 'buy' : 'sell',
       description: bullish
-        ? `光头光脚大阳线，多头全程掌控。支撑位：${candle.low.toFixed(2)}，阻挡位：${candle.high.toFixed(2)}`
-        : `光头光脚大阴线，空头全程压制。阻挡位：${candle.high.toFixed(2)}，支撑位：${candle.low.toFixed(2)}`,
-      metadata: {
-        supportLevel: candle.low,
-        resistanceLevel: candle.high,
-      },
+        ? `光头光脚大阳线，多头全程掌控。形态支撑：${candle.low.toFixed(2)}`
+        : `光头光脚大阴线，空头全程压制。形态阻挡：${candle.high.toFixed(2)}`,
+      metadata: bullish
+        ? { supportLevel: candle.low }
+        : { resistanceLevel: candle.high },
     };
   }
 
@@ -213,10 +212,9 @@ export class SingleCandlePatterns {
         patternName: '看涨捉腰带线',
         confidence,
         signal: 'buy',
-        description: `开盘即最低价且收出长阳线，多头承接有力。支撑位：${candle.low.toFixed(2)}，阻挡位：${candle.high.toFixed(2)}`,
+        description: `开盘即最低价且收出长阳线，多头承接有力。形态支撑：${candle.low.toFixed(2)}`,
         metadata: {
           supportLevel: candle.low,
-          resistanceLevel: candle.high,
         },
       };
     }
@@ -229,10 +227,9 @@ export class SingleCandlePatterns {
         patternName: '看跌捉腰带线',
         confidence,
         signal: 'sell',
-        description: `开盘即最高价且收出长阴线，空头抛压显著。阻挡位：${candle.high.toFixed(2)}，支撑位：${candle.low.toFixed(2)}`,
+        description: `开盘即最高价且收出长阴线，空头抛压显著。形态阻挡：${candle.high.toFixed(2)}`,
         metadata: {
           resistanceLevel: candle.high,
-          supportLevel: candle.low,
         },
       };
     }
@@ -263,7 +260,7 @@ export class SingleCandlePatterns {
       patternName: '十字星',
       confidence,
       signal: 'neutral',
-      description: '开收盘高度接近，多空力量均衡，警惕变盘信号',
+      description: `开收盘高度接近，多空力量均衡，警惕变盘信号。震荡下沿：${candle.low.toFixed(2)}，上沿：${candle.high.toFixed(2)}`,
       metadata: {
         supportLevel: candle.low,
         resistanceLevel: candle.high,

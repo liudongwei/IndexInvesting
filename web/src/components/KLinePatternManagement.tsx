@@ -121,6 +121,37 @@ export function KLinePatternManagement() {
     }
   };
 
+  // 提取支撑位与阻挡位（优先读 metadata 顶层，兼容老数据的 allPatterns 深层结构）
+  const extractKeyLevels = (pattern: KLinePattern) => {
+    const meta = pattern.metadata || {};
+    const allPatterns = Array.isArray(meta.allPatterns) ? meta.allPatterns : [];
+    const matched =
+      allPatterns.find((p: any) => p.patternType === pattern.patternType) ?? allPatterns[0];
+    const fallback = matched?.metadata || {};
+
+    const supportLevel =
+      typeof meta.supportLevel === 'number'
+        ? meta.supportLevel
+        : typeof fallback.supportLevel === 'number'
+        ? fallback.supportLevel
+        : undefined;
+    const resistanceLevel =
+      typeof meta.resistanceLevel === 'number'
+        ? meta.resistanceLevel
+        : typeof fallback.resistanceLevel === 'number'
+        ? fallback.resistanceLevel
+        : undefined;
+
+    return {
+      supportLevel,
+      supportLabel: meta.supportLabel ?? fallback.supportLabel,
+      supportDate: meta.supportDate ?? fallback.supportDate,
+      resistanceLevel,
+      resistanceLabel: meta.resistanceLabel ?? fallback.resistanceLabel,
+      resistanceDate: meta.resistanceDate ?? fallback.resistanceDate,
+    };
+  };
+
   // 获取信号文本
   const getSignalText = (signal: string) => {
     switch (signal) {
@@ -345,6 +376,9 @@ export function KLinePatternManagement() {
                     形态名称
                   </th>
                   <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    支撑 / 阻挡位
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     置信度
                   </th>
                   <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -358,7 +392,7 @@ export function KLinePatternManagement() {
               <tbody className="bg-white divide-y divide-gray-200">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
+                    <td colSpan={9} className="px-4 py-8 text-center text-gray-500">
                       <div className="flex items-center justify-center gap-2">
                         <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
                         加载中...
@@ -367,12 +401,14 @@ export function KLinePatternManagement() {
                   </tr>
                 ) : patterns.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
+                    <td colSpan={9} className="px-4 py-8 text-center text-gray-500">
                       暂无数据
                     </td>
                   </tr>
                 ) : (
-                  patterns.map((pattern) => (
+                  patterns.map((pattern) => {
+                    const levels = extractKeyLevels(pattern);
+                    return (
                     <tr key={pattern.id} className="hover:bg-gray-50">
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="text-sm font-medium text-gray-900">
@@ -408,6 +444,40 @@ export function KLinePatternManagement() {
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="text-sm text-gray-900">{pattern.patternName}</div>
                         <div className="text-xs text-gray-500">{pattern.patternType}</div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="space-y-0.5 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sky-600 font-medium">支</span>
+                            <span className="font-mono text-gray-800">
+                              {typeof levels.supportLevel === 'number'
+                                ? levels.supportLevel.toFixed(2)
+                                : '—'}
+                            </span>
+                            {levels.supportLabel && (
+                              <span className="text-gray-400">
+                                {levels.supportLabel}
+                                {levels.supportDate ? ` ${String(levels.supportDate).slice(5, 10)}` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-amber-600 font-medium">阻</span>
+                            <span className="font-mono text-gray-800">
+                              {typeof levels.resistanceLevel === 'number'
+                                ? levels.resistanceLevel.toFixed(2)
+                                : '—'}
+                            </span>
+                            {levels.resistanceLabel && (
+                              <span className="text-gray-400">
+                                {levels.resistanceLabel}
+                                {levels.resistanceDate
+                                  ? ` ${String(levels.resistanceDate).slice(5, 10)}`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-2">
@@ -447,7 +517,8 @@ export function KLinePatternManagement() {
                         </span>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
