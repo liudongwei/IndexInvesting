@@ -1319,9 +1319,10 @@ export class EastmoneyDataService {
 
   /**
    * 获取所有配置了东财数据源的指数
+   * @param requestedLimit 可选固定拉取期数（不传则按每只指数实际缺口天数自动计算 10~120 期）
    * @returns 东财数据源指数列表
    */
-  async getEastmoneyIndices(): Promise<
+  async getEastmoneyIndices(requestedLimit?: number): Promise<
     {
       id: string;
       code: string;
@@ -1329,39 +1330,118 @@ export class EastmoneyDataService {
       officialCode?: string;
       eastmoneyCode: string;
       eastmoneyUrl: string;
-      lastSyncDate?: Date;
+      lastSyncDate?: string;
+      gapDays: number | null;
+      suggestedLimit: number;
+      marketGroup: 'asia' | 'cn_hk' | 'us_metal';
     }[]
   > {
     const indices = await this.indexRepository.find({
+      where: { isActive: true },
       order: { createdAt: 'ASC' },
     });
 
-    return indices
-      .filter((index) => {
-        // 检查是否在 dataSources 中启用了 eastmoney
-        const dataSources = index.metadata?.dataSources || {};
-        return dataSources.eastmoney?.enabled === true;
-      })
+    const emIndices = indices.filter((index) => {
+      const dataSources = index.metadata?.dataSources || {};
+      return dataSources.eastmoney?.enabled === true;
+    });
+
+    if (emIndices.length === 0) return [];
+
+    // 查每只指数在 index_histories 里真实的最新交易日，避免 lastSyncDate 失真
+    const ids = emIndices.map((i) => i.id);
+    const latestRows: Array<{ indexId: string; lastDate: string | Date | null }> =
+      await this.historyRepository
+        .createQueryBuilder('h')
+        .select('h.indexId', 'indexId')
+        .addSelect('MAX(h.tradeDate)', 'lastDate')
+        .where('h.indexId IN (:...ids)', { ids })
+        .groupBy('h.indexId')
+        .getRawMany();
+
+    const latestMap = new Map<string, string>();
+    for (const r of latestRows) {
+      if (!r.lastDate) continue;
+      if (typeof r.lastDate === 'string') {
+        latestMap.set(r.indexId, r.lastDate.slice(0, 10));
+      } else {
+        const d = new Date(r.lastDate);
+        latestMap.set(
+          r.indexId,
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+        );
+      }
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const fixedLimit =
+      typeof requestedLimit === 'number' && Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(500, Math.max(1, Math.round(requestedLimit)))
+        : null;
+
+    return emIndices
       .map((index) => {
-        // 构建东财代码
-        let eastmoneyCode = index.code;
+        const dataSources = index.metadata?.dataSources || {};
+        const eastmoneyCode = dataSources.eastmoney?.code || index.code;
 
-        // 构建东财网页URL
+        // 优先用历史表真实最新交易日，退化回 index.lastSyncDate
+        let lastDateStr = latestMap.get(index.id);
+        if (!lastDateStr && index.lastSyncDate) {
+          const d = new Date(index.lastSyncDate);
+          if (!Number.isNaN(d.getTime())) {
+            lastDateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          }
+        }
+
+        let gapDays: number | null = null;
+        if (lastDateStr) {
+          const [y, m, d] = lastDateStr.split('-').map(Number);
+          const lastLocal = new Date(y, (m || 1) - 1, d || 1);
+          gapDays = Math.max(0, Math.round((today.getTime() - lastLocal.getTime()) / 86400000));
+        }
+
+        // 动态建议拉取期数：覆盖实际自然日缺口 + 留 6 期缓冲（10 ~ 120 期），彻底杜绝遗漏
+        const autoLimit =
+          gapDays === null
+            ? 60
+            : Math.min(120, Math.max(10, Math.ceil(gapDays * 0.85) + 6));
+        const effectiveLimit = fixedLimit ?? autoLimit;
+
+        // 市场分组（供前端展示与本机错峰同步脚本复用）
+        let marketGroup: 'asia' | 'cn_hk' | 'us_metal' = 'cn_hk';
+        if (this.isTaiwanStock(index) || this.isJapanKoreaStock(index)) {
+          marketGroup = 'asia';
+        } else if (
+          this.isPreciousMetal(index) ||
+          index.code.includes('NDX') ||
+          index.code.includes('SPX') ||
+          index.code.includes('DJIA') ||
+          index.name.includes('纳指') ||
+          index.name.includes('标普')
+        ) {
+          marketGroup = 'us_metal';
+        }
+
         const basePath = '/api/qt/stock/kline/get';
-        const queryParams = `secid=${eastmoneyCode}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt=10`;
-        const eastmoneyUrl = `http://push2his.eastmoney.com${basePath}?${queryParams}`;
+        const queryParams = `secid=${eastmoneyCode}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt=${effectiveLimit}`;
+        const eastmoneyUrl = `https://push2his.eastmoney.com${basePath}?${queryParams}`;
 
-        https: return {
+        return {
           id: index.id,
           code: index.code,
           name: index.name,
           officialCode: index.officialCode,
           eastmoneyCode: eastmoneyCode || '',
           eastmoneyUrl,
-          lastSyncDate: index.lastSyncDate || undefined,
+          lastSyncDate: lastDateStr,
+          gapDays,
+          suggestedLimit: autoLimit,
+          marketGroup,
         };
       })
-      .filter((item) => item.eastmoneyCode); // 过滤掉无法转换的
+      .filter((item) => item.eastmoneyCode);
   }
 
   /**

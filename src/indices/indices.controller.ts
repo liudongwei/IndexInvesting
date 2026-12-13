@@ -98,11 +98,14 @@ export class IndicesController {
   @ApiOperation({
     summary: '获取所有配置了东财数据源的指数',
     description:
-      '返回所有metadata.dataSources.eastmoney.enabled为true的指数列表，包含东财网页链接。',
+      '返回所有metadata.dataSources.eastmoney.enabled为true的指数列表，包含按缺口动态计算（或指定 lmt）的东财接口链接与落后天数。',
   })
-  async getEastmoneyIndices() {
+  async getEastmoneyIndices(@Query('lmt') lmt?: string) {
     try {
-      const indices = await this.eastmoneyDataService.getEastmoneyIndices();
+      const parsedLmt = lmt ? parseInt(lmt, 10) : undefined;
+      const indices = await this.eastmoneyDataService.getEastmoneyIndices(
+        Number.isFinite(parsedLmt) ? parsedLmt : undefined,
+      );
       return {
         success: true,
         count: indices.length,

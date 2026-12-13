@@ -77,13 +77,20 @@ export interface EastmoneyIndex {
   eastmoneyCode: string;
   eastmoneyUrl: string;
   lastSyncDate?: string;
+  gapDays?: number | null;
+  suggestedLimit?: number;
+  marketGroup?: 'asia' | 'cn_hk' | 'us_metal';
 }
 
 /**
  * 获取所有配置了东财数据源的指数
+ * @param lmt 可选固定拉取期数（不传则按缺口动态计算）
  */
-export async function getEastmoneyIndices(): Promise<{ success: boolean; count: number; data: EastmoneyIndex[] }> {
-  const response = await fetch(`${API_BASE_URL}/indices/eastmoney-indices`);
+export async function getEastmoneyIndices(
+  lmt?: number,
+): Promise<{ success: boolean; count: number; data: EastmoneyIndex[] }> {
+  const qs = typeof lmt === 'number' && lmt > 0 ? `?lmt=${lmt}` : '';
+  const response = await fetch(`${API_BASE_URL}/indices/eastmoney-indices${qs}`);
   if (!response.ok) {
     throw new Error(`HTTP error! status: ${response.status}`);
   }
