@@ -235,7 +235,7 @@ async function main() {
       const histRes = await client.query(
         `
         SELECT "tradeDate", "openPrice", "highPrice", "lowPrice", "closePrice", volume
-        FROM index_history
+        FROM index_histories
         WHERE "indexId" = $1 AND "tradeDate" <= $2::date
         ORDER BY "tradeDate" ASC
         `,
