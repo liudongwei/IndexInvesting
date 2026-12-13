@@ -160,6 +160,14 @@ export const DEFAULT_CRON_CONFIGS: Partial<CronConfig>[] = [
     isEnabled: true,
   },
   {
+    taskName: 'tradeSignalIntradayNotify',
+    cronExpression: '15,45 9-11,13-14 * * 1-5',
+    displayName: 'ETF买卖信号推送(盘中每30分钟+14:45尾盘)',
+    description: '交易时段 09:45/10:15/10:45/11:15/13:15/13:45/14:15/14:45 纯内存实时推演指标+蜡烛图（指数直连+ETF实时代理），仅新增或A→S升级才推飞书，无新信号静默',
+    category: '通知',
+    isEnabled: true,
+  },
+  {
     taskName: 'tradeSignalPostCloseNotify',
     cronExpression: '0 17 * * 1-5',
     displayName: 'ETF买卖信号推送(盘后A/H+行业)',
@@ -350,6 +358,22 @@ export class CronConfigService implements OnModuleInit {
       // 通知任务
       case 'macroDailyNotify':
         return this.notificationService.notifyMacroDaily();
+      case 'tradeSignalIntradayNotify': {
+        // 过滤 09:15 盘前未开盘 与 11:45 午间休市时段（仅保留 09:45~11:15 与 13:15~14:45）
+        const hhmm = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Shanghai',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date());
+        if (hhmm < '09:35' || (hhmm > '11:32' && hhmm < '13:05')) {
+          return { pushed: false, message: `非盘中连续交易时段(${hhmm})，跳过` };
+        }
+        return this.tradeSignalService.notifyIntradayTradeSignals({
+          forcePush: false,
+          requireTodayQuote: true,
+        });
+      }
       case 'tradeSignalPostCloseNotify':
         await this.indicatorsCronService.runBatch('aStock').catch((e) => {
           this.logger.warn(`盘后信号推送前刷新A股指标失败(忽略继续): ${e.message}`);

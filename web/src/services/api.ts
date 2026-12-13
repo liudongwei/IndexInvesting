@@ -788,7 +788,7 @@ export async function sendNotificationTest(): Promise<{ success: boolean; messag
   return response.json();
 }
 
-export type SignalSession = 'post_close' | 'pre_market' | 'all';
+export type SignalSession = 'post_close' | 'pre_market' | 'all' | 'intraday';
 
 export interface TradeSignalItem {
   indexId: string;
@@ -819,6 +819,8 @@ export interface TradeSignalItem {
   resistanceDate?: string | null;
   etf: { code: string; name: string } | null;
   upgradedFromA?: boolean;
+  quoteSource?: 'index_live' | 'etf_proxy';
+  proxyEtfCode?: string;
   upsidePct?: number | null;
   downsidePct?: number | null;
   riskRewardRatio?: number | null;
@@ -842,6 +844,12 @@ export interface TradeSignalScanResult {
   feishuPreview: {
     title: string;
     markdown: string;
+  };
+  intradayMeta?: {
+    timeCst: string;
+    isLiveToday: boolean;
+    liveDirectCount: number;
+    liveProxyCount: number;
   };
 }
 

@@ -6,6 +6,12 @@ import {
   type DailySignalInput,
   type PatternSnapshot,
 } from './trade-signal.engine';
+import {
+  buildIntradayBar,
+  parseTencentBatchQuotes,
+  toTencentDirectSymbol,
+  toTencentEtfSymbol,
+} from './intraday-quote.util';
 import type { MetricLatest } from '../macro/macro.service';
 
 const makePattern = (overrides: Partial<PatternSnapshot> = {}): PatternSnapshot => ({
@@ -168,5 +174,34 @@ describe('TradeSignalEngine - S/A fusion, dedup & Feishu formatting', () => {
     expect(card.title).toContain('2026-12-11');
     expect(card.markdown).toContain('无新增 S/A 级买卖信号');
     expect(card.markdown).toContain('宏观天气');
+  });
+
+  it('parses Tencent batch quotes across A-share, BJ, HK, ETF and synthesizes ETF proxy bar cleanly', () => {
+    const sample = [
+      'v_sh000300="1~沪深300~000300~3989.75~4016.95~3976.23~227797541~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261214101500~0~0~3995.91~3952.37~0~0~0~0~0~0~0~0~0~0~0~0~0~0~1.27~";',
+      'v_hkHSTECH="100~恒生科技指数~HSTECH~3560.25~3549.10~3466.14~7395346~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~2026/12/14 10:15:00~0~0~3567.65~3449.77~0~0~0~0~0~0~0~0~0~0~0~0~0~0~3367.15~";',
+      'v_sz159819="51~人工智能ETF~159819~1.400~1.350~1.360~1200000~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20261214101500~0~0~1.410~1.355~0~0~0~0~0~0~0~0~0~0~0~0~0~0~1.60~";',
+    ].join('\n');
+
+    const map = parseTencentBatchQuotes(sample);
+    expect(map.get('sh000300')?.tradeDate).toBe('2026-12-14');
+    expect(map.get('sh000300')?.volumeRatio).toBe(1.27);
+    expect(map.get('hkhstech')?.tradeDate).toBe('2026-12-14');
+    // 港股 f[49] 是 52 周低点，绝不能误当量比
+    expect(map.get('hkhstech')?.volumeRatio).toBeNull();
+
+    expect(toTencentDirectSymbol('0.899050')).toBe('bj899050');
+    expect(toTencentEtfSymbol({ code: '159819', name: '人工智能ETF' })).toBe('sz159819');
+
+    const proxyBar = buildIntradayBar({
+      etfQuote: map.get('sz159819'),
+      etfCode: '159819',
+      prevIndexClose: 1000,
+      avgLast5IndexVol: 500000,
+      isHkMarket: false,
+    });
+    expect(proxyBar?.quoteSource).toBe('etf_proxy');
+    expect(proxyBar?.close).toBeCloseTo(1000 * (1.4 / 1.35), 1);
+    expect(proxyBar?.projectedVolume).toBeCloseTo(500000 * 1.6, 0);
   });
 });

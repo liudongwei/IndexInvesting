@@ -185,6 +185,16 @@ export function TradeSignalCenter() {
               <span className={`px-1.5 py-0.5 text-[11px] rounded border ${cat.cls}`}>
                 {cat.text}
               </span>
+              {item.quoteSource === 'index_live' && (
+                <span className="px-1.5 py-0.5 text-[11px] rounded bg-amber-100 text-amber-800 font-medium">
+                  ⚡ 盘中直连
+                </span>
+              )}
+              {item.quoteSource === 'etf_proxy' && (
+                <span className="px-1.5 py-0.5 text-[11px] rounded bg-orange-100 text-orange-800 font-medium">
+                  ⚡ 盘中·ETF代理{item.proxyEtfCode ? `(${item.proxyEtfCode})` : ''}
+                </span>
+              )}
             </div>
 
             {item.etf && (
@@ -346,25 +356,27 @@ export function TradeSignalCenter() {
                   <input
                     type="date"
                     value={date}
+                    disabled={session === 'intraday'}
                     onChange={(e) => {
                       setDate(e.target.value);
                       loadSignals(e.target.value, session);
                     }}
-                    className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm"
+                    className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm disabled:bg-gray-100 disabled:text-gray-400"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-500 mb-1">扫描时段</label>
+                  <label className="block text-xs text-gray-500 mb-1">扫描模式 / 时段</label>
                   <select
                     value={session}
                     onChange={(e) => {
                       const next = e.target.value as SignalSession;
                       setSession(next);
-                      loadSignals(date, next);
+                      loadSignals(next === 'intraday' ? '' : date, next);
                     }}
                     className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
                   >
-                    <option value="all">全市场（52 只）</option>
+                    <option value="intraday">⚡ 盘中实时推演（纯内存·每30分钟自动推）</option>
+                    <option value="all">收盘全市场（52 只）</option>
                     <option value="post_close">盘后 17:00（A股宽基 + 港股 + 行业）</option>
                     <option value="pre_market">盘前 08:45（海外指数 + 贵金属）</option>
                   </select>
@@ -396,6 +408,20 @@ export function TradeSignalCenter() {
                 </button>
               </div>
             </div>
+
+            {/* 盘中实时横幅提示 */}
+            {scanData?.intradayMeta && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  ⚡ <strong>盘中实时推演模式</strong>（北京时间 {scanData.intradayMeta.timeCst} · 指数直连{' '}
+                  {scanData.intradayMeta.liveDirectCount} 只 + ETF 实时代理{' '}
+                  {scanData.intradayMeta.liveProxyCount} 只）：纯内存合并今日实时 K 线重算指标与形态，绝不污染历史数据库。
+                </div>
+                <span className="font-medium">
+                  {scanData.intradayMeta.isLiveToday ? '当日盘中实况' : '休市/非交易日（展示最新报价试算）'}
+                </span>
+              </div>
+            )}
 
             {/* 宏观天气温度计 */}
             {scanData && (
@@ -596,10 +622,10 @@ export function TradeSignalCenter() {
             {/* 推送与去重规则 */}
             <div className="bg-white rounded-xl border border-gray-200 p-6 text-xs text-gray-600 space-y-2">
               <h3 className="text-sm font-bold text-gray-900">定时推送与防骚扰机制</h3>
-              <p>• <strong>盘后推送（工作日 17:00）</strong>：扫描 A 股宽基、港股及行业指数（推送前自动幂等刷新当日指标），发送飞书卡片。</p>
-              <p>• <strong>盘前推送（周二至周六 08:45）</strong>：扫描隔夜美股、亚太及黄金/白银信号，结合最新宏观天气提前提醒。</p>
+              <p>• <strong>盘中实时推送（交易日每 30 分钟：09:45 / 10:15 / 10:45 / 11:15 / 13:15 / 13:45 / 14:15 / 14:45 尾盘）</strong>：纯内存抓取腾讯实时指数与 ETF 代理行情，实时推演技术指标与蜡烛图；<strong>仅新触发或 A→S 升级才推送飞书</strong>，无新增静默不打扰。</p>
+              <p>• <strong>盘后终态确认（工作日 17:00）</strong>：扫描 A 股宽基、港股及行业指数收盘终态，确认最终形态与关键位（无信号发 1 行报平安）。</p>
+              <p>• <strong>盘前提醒（周二至周六 08:45）</strong>：扫描隔夜美股、亚太及黄金/白银信号，结合最新宏观天气提前提醒。</p>
               <p>• <strong>3 交易日冷却去重</strong>：同一只指数在近 3 个交易日内已触发同方向信号时自动过滤；但若从 <strong>A 级升级为 S 级共振</strong>，会放行并标注「升级」。</p>
-              <p>• <strong>无信号日极简报平安</strong>：无新增 S/A 级信号时发 1 行含宏观天气的报平安卡片，确保链路在线不刷屏。</p>
             </div>
           </div>
         )}

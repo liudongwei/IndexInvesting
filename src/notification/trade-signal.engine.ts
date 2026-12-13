@@ -2,7 +2,7 @@ import { STATE_LABELS } from '../indicators/state-machine';
 import { MetricLatest } from '../macro/macro.service';
 import { EtfMapping } from './etf-defaults';
 
-export type SignalSession = 'post_close' | 'pre_market' | 'all';
+export type SignalSession = 'post_close' | 'pre_market' | 'all' | 'intraday';
 export type SignalTier = 'S' | 'A';
 export type SignalAction = 'buy' | 'sell';
 
@@ -70,6 +70,8 @@ export interface TradeSignalItem extends RawEvaluatedSignal {
   closePrice: number | null;
   etf: EtfMapping | null;
   upgradedFromA?: boolean;
+  quoteSource?: 'index_live' | 'etf_proxy';
+  proxyEtfCode?: string;
   riskRewardRatio?: number | null;
   upsidePct?: number | null;
   downsidePct?: number | null;
@@ -510,9 +512,15 @@ function formatSignalLine(item: TradeSignalItem): string {
   const candlePart = item.matchedPattern
     ? ` | 形态：${item.matchedPattern.patternName}(${(item.matchedPattern.confidence * 100).toFixed(0)}%)`
     : '';
+  const srcPart =
+    item.quoteSource === 'etf_proxy'
+      ? ` [盘中·ETF代理${item.proxyEtfCode ? ' ' + item.proxyEtfCode : ''}]`
+      : item.quoteSource === 'index_live'
+      ? ' [盘中·指数直连]'
+      : '';
 
   return [
-    `- **${tierTag} ${item.indexName}**${etfPart}${pricePart}`,
+    `- **${tierTag} ${item.indexName}**${etfPart}${pricePart}${srcPart}`,
     `  组合：${item.comboTag} | 状态：${item.stateLabel}${candlePart}`,
     `  关键位：${supPart} / ${resPart}${rrPart}`,
   ].join('\n');
@@ -530,17 +538,31 @@ export function formatFeishuTradeSignalMessage(params: {
   scannedCount: number;
   suppressedCount: number;
   siteUrl?: string;
+  intradayTime?: string;
+  liveDirectCount?: number;
+  liveProxyCount?: number;
 }): { title: string; markdown: string } {
+  const isIntraday = params.session === 'intraday';
   const sessionLabel =
-    params.session === 'post_close'
+    isIntraday
+      ? `盘中实时 ${params.intradayTime || ''} · 未收盘`.trim()
+      : params.session === 'post_close'
       ? '盘后 A股/港股/行业'
       : params.session === 'pre_market'
       ? '盘前 海外/贵金属'
       : '全市场汇总';
-  const title = `🎯 ETF 买卖信号｜${params.tradeDate}（${sessionLabel}）`;
+  const title = isIntraday
+    ? `⚡ 盘中实时 ETF 信号｜${params.tradeDate} ${params.intradayTime || ''}`.trim()
+    : `🎯 ETF 买卖信号｜${params.tradeDate}（${sessionLabel}）`;
   const siteUrl = params.siteUrl || 'https://index.72bian.top';
 
   const sections: string[] = [];
+
+  if (isIntraday) {
+    sections.push(
+      `> ⚡ **盘中实时推演（未收盘）**：直连指数 ${params.liveDirectCount ?? 0} 只 + ETF 实时代理 ${params.liveProxyCount ?? 0} 只。未收盘前形态与量比可能随行情波动，请结合分时确认。`,
+    );
+  }
 
   // 1. 宏观天气一行温度计
   const macroLine = [
@@ -556,7 +578,9 @@ export function formatFeishuTradeSignalMessage(params: {
   // 2. 无信号日极简报平安
   if (params.buys.length === 0 && params.sells.length === 0) {
     sections.push(
-      `✅ 今日扫描 ${params.scannedCount} 只指数，**无新增 S/A 级买卖信号**${params.suppressedCount > 0 ? `（已自动去重 ${params.suppressedCount} 条 3 日内重复信号）` : ''}，继续按原计划持有或观望。`,
+      isIntraday
+        ? `✅ 当前盘中扫描 ${params.scannedCount} 只指数，**无新增 S/A 级买卖信号**。`
+        : `✅ 今日扫描 ${params.scannedCount} 只指数，**无新增 S/A 级买卖信号**${params.suppressedCount > 0 ? `（已自动去重 ${params.suppressedCount} 条 3 日内重复信号）` : ''}，继续按原计划持有或观望。`,
     );
   } else {
     if (params.buys.length > 0) {

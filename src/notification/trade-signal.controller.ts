@@ -29,6 +29,12 @@ export class TradeSignalController {
     @Query('date') date?: string,
     @Query('session') session?: string,
   ) {
+    if (session === 'intraday') {
+      const data = await this.tradeSignalService.scanIntradaySignals({
+        requireTodayQuote: false,
+      });
+      return { success: true, data };
+    }
     const validSession: SignalSession =
       session === 'post_close' || session === 'pre_market' || session === 'all'
         ? session
@@ -41,9 +47,16 @@ export class TradeSignalController {
   }
 
   @Post('notify')
-  @ApiOperation({ summary: '手动触发一次买卖信号飞书推送' })
+  @ApiOperation({ summary: '手动触发一次买卖信号飞书推送（支持盘中实时/盘后/盘前）' })
   async notify(@Body() body?: { date?: string; session?: SignalSession }) {
     try {
+      if (body?.session === 'intraday') {
+        const { message, result } = await this.tradeSignalService.notifyIntradayTradeSignals({
+          forcePush: true,
+          requireTodayQuote: false,
+        });
+        return { success: true, message, data: result };
+      }
       const validSession: SignalSession =
         body?.session === 'post_close' || body?.session === 'pre_market' || body?.session === 'all'
           ? body.session
