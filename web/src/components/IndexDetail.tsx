@@ -215,12 +215,22 @@ export function IndexDetail() {
                 共 {totalCount} 条趋势历史数据（每页20条，按日期倒序）
               </p>
             </div>
-            <button
-              onClick={() => navigate('/')}
-              className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 transition-colors"
-            >
-              返回趋势排名
-            </button>
+            <div className="flex items-center gap-2">
+              {indexIdState && (
+                <button
+                  onClick={() => navigate(`/indicators?index=${encodeURIComponent(indexIdState)}`)}
+                  className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+                >
+                  查看K线指标 →
+                </button>
+              )}
+              <button
+                onClick={() => navigate('/')}
+                className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 transition-colors"
+              >
+                返回趋势排名
+              </button>
+            </div>
           </div>
         </div>
       </header>

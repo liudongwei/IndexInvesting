@@ -1,45 +1,26 @@
-/**
- * 技术指标页(/indicators,公开) —— 规格 §7:
- * 主图 K线+MA+BOLL(可开关,对数坐标可切) / 副图 成交量+量比、MACD、ADX、OBV / 信号列表 / 免责声明。
- * 实现红线:局部 ErrorBoundary、可选字段 ?? [] 兜底、底部交互成功后 scrollTo(0)、图表随容器宽度重算。
- */
 import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { BrokerageKLineChart, type FocusRequest } from './BrokerageKLineChart';
 import {
-  createChart,
-  CandlestickSeries,
-  LineSeries,
-  HistogramSeries,
-  PriceScaleMode,
-  IChartApi,
-  ISeriesApi,
-  Time,
-} from 'lightweight-charts';
+  buildCleanBars,
+  chgColorClass,
+  fmtPrice,
+  type ChartThemeMode,
+  type KLineMarkerInput,
+  type KLineTimeframe,
+  type RawIndicatorsPayload,
+} from '../utils/kline-utils';
 
-// 项目约定:VITE_API_BASE_URL 生产=/api(已含全局前缀),开发=http://localhost:3000/api —— 路径一律不再拼 /api
+// 项目约定：VITE_API_BASE_URL 生产=/api，开发=http://localhost:3000/api
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api';
+const LAST_INDEX_KEY = 'indicators_last_index_id';
+const THEME_STORAGE_KEY = 'kline_chart_theme';
 
-const RANGE_OPTIONS = [
-  { value: '3m', label: '3月' },
-  { value: '6m', label: '6月' },
-  { value: '1y', label: '1年' },
-  { value: 'all', label: '全部' },
-];
-
-interface Instrument { id: string; name: string; code?: string }
-interface CandlePoint { date: string; o: number | null; h: number | null; l: number | null; c: number | null; v: number | null }
-interface IndicatorsResponse {
-  indexId: string;
+interface Instrument {
+  id: string;
   name: string;
-  range: string;
-  asOfDate: string | null;
-  candles: CandlePoint[];
-  overlays: { ma: Record<string, (number | null)[]>; boll: Record<string, (number | null)[]> };
-  subcharts: { volume: Record<string, (number | null)[]>; macd: Record<string, (number | null)[]>; adx: Record<string, (number | null)[]>; obv: Record<string, (number | null)[]> };
-  optional: Record<string, (number | null)[]>;
-  state: { key: string; label: string; basis: string[]; date: string } | null;
-  signals: { date: string; type: string; direction: string; basis: string }[];
-  disclaimer: string;
-  message?: string;
+  code?: string;
+  officialCode?: string;
 }
 
 const SIGNAL_TYPE_LABEL: Record<string, string> = {
@@ -54,30 +35,55 @@ const SIGNAL_TYPE_LABEL: Record<string, string> = {
   volumeShrink: '缩量',
 };
 
-const STATE_COLOR: Record<string, string> = {
-  trendHealthy: 'bg-green-100 text-green-800',
-  topWarning: 'bg-orange-100 text-orange-800',
-  trendStart: 'bg-blue-100 text-blue-800',
-  rangebound: 'bg-gray-100 text-gray-700',
-  bottomZone: 'bg-emerald-100 text-emerald-800',
-  bearWeak: 'bg-red-100 text-red-800',
-  bullPullback: 'bg-sky-100 text-sky-800',
-  bearRebound: 'bg-amber-100 text-amber-800',
-  breakdownConfirmed: 'bg-rose-100 text-rose-800',
-  wait: 'bg-slate-100 text-slate-700',
+const SIGNAL_SHORT_MARKER: Record<string, string> = {
+  macdGoldenCross: '金叉',
+  macdDeathCross: '死叉',
+  macdTopDivergence: '顶背',
+  macdBottomDivergence: '底背',
+  obvTopDivergence: 'OBV顶',
+  obvBottomDivergence: 'OBV底',
+  bollBandSqueeze: '收缩',
+  volumeSurge: '放量',
+  volumeShrink: '缩量',
 };
 
-/** 局部 ErrorBoundary:渲染/effect 崩溃降级为提示条+重试,不白屏(项目红线) */
-class IndicatorsErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+// A股语义统一：多头暖红系、空头冷绿系、预警橙色、观望/震荡中性灰
+const STATE_BADGE_CLASS: Record<string, string> = {
+  trendHealthy: 'bg-red-50 text-red-700 border-red-200',
+  trendStart: 'bg-rose-50 text-rose-700 border-rose-200',
+  bullPullback: 'bg-amber-50 text-amber-700 border-amber-200',
+  bottomZone: 'bg-sky-50 text-sky-700 border-sky-200',
+  topWarning: 'bg-orange-50 text-orange-700 border-orange-200',
+  rangebound: 'bg-gray-100 text-gray-700 border-gray-200',
+  bearRebound: 'bg-teal-50 text-teal-700 border-teal-200',
+  bearWeak: 'bg-green-50 text-green-700 border-green-200',
+  breakdownConfirmed: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+  wait: 'bg-slate-100 text-slate-700 border-slate-200',
+};
+
+/** 局部 ErrorBoundary：异常降级提示条，不白屏 */
+class IndicatorsErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
   state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) { return { error }; }
-  componentDidCatch(error: Error, info: ErrorInfo) { console.error('[indicators] 页面异常:', error, info); }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[indicators] 页面异常:', error, info);
+  }
   render() {
     if (this.state.error) {
       return (
-        <div className="p-6 m-4 bg-red-50 border border-red-200 rounded-lg text-red-800">
-          <div className="font-medium mb-2">技术指标页渲染出错: {this.state.error.message}</div>
-          <button className="px-3 py-1.5 bg-red-600 text-white rounded text-sm" onClick={() => this.setState({ error: null })}>重试</button>
+        <div className="p-6 m-4 bg-red-50 border border-red-200 rounded-xl text-red-800">
+          <div className="font-semibold mb-2">技术指标页渲染出错：{this.state.error.message}</div>
+          <button
+            className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-sm"
+            onClick={() => this.setState({ error: null })}
+          >
+            重试
+          </button>
         </div>
       );
     }
@@ -86,206 +92,177 @@ class IndicatorsErrorBoundary extends Component<{ children: ReactNode }, { error
 }
 
 function Main() {
+  const [searchParams, setSearchParams] = useSearchParams();
+
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
-  const [range, setRange] = useState('1y');
-  const [logScale, setLogScale] = useState(false);
-  const [data, setData] = useState<IndicatorsResponse | null>(null);
+  const [timeframe, setTimeframe] = useState<KLineTimeframe>('D');
+  const [chartTheme, setChartTheme] = useState<ChartThemeMode>(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  // 可搜索指数下拉
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const pickerRef = useRef<HTMLDivElement>(null);
+
+  const [data, setData] = useState<RawIndicatorsPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showBoll, setShowBoll] = useState(false);
-  const [showMa120, setShowMa120] = useState(false);
-  const [showMore, setShowMore] = useState(false);
-  const chartRef = useRef<HTMLDivElement>(null);
-  const chartApiRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<Record<string, ISeriesApi<any>>>({});
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const [signalFilter, setSignalFilter] = useState<'all' | 'bullish' | 'bearish'>('all');
 
-  // 标的下拉:公开 GET /api/indices(技术指标仅指数;规格 §7 写的 portfolio/instruments 是 ETF 白名单,与"仅指数"矛盾,已用 indices 替代并在检查点披露)
+  // 点击外部关闭搜索下拉
   useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/indices`);
-        const j = await res.json();
-        const list: Instrument[] = (Array.isArray(j) ? j : j.data ?? []).filter((i: any) => i.isActive !== false);
-        setInstruments(list);
-      } catch {
-        setError('加载指数列表失败');
+    if (!pickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
       }
-    })();
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [pickerOpen]);
+
+  // 加载指数列表并解析初始选中项（URL ?index= > localStorage > 第一个指数）
+  useEffect(() => {
+    fetch(`${API_BASE}/indices`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((list) => {
+        const arr: Instrument[] = Array.isArray(list) ? list : list.data ?? [];
+        setInstruments(arr);
+        if (arr.length === 0) return;
+
+        const fromUrl = searchParams.get('index')?.trim();
+        let matched: Instrument | undefined;
+        if (fromUrl) {
+          matched = arr.find(
+            (i) => i.id === fromUrl || i.code === fromUrl || i.officialCode === fromUrl,
+          );
+        }
+        if (!matched) {
+          try {
+            const saved = localStorage.getItem(LAST_INDEX_KEY);
+            if (saved) matched = arr.find((i) => i.id === saved);
+          } catch {
+            /* ignore */
+          }
+        }
+        const initial = matched || arr[0];
+        setSelectedId(initial.id);
+      })
+      .catch((e) => setError(`加载指数列表失败：${e.message}`));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadData = useCallback(async () => {
-    if (!selectedId) return;
+  // 一次拉取全量（range=all），后续切换 3月/6月/1年/全部 与 日/周/月K 全部前端零闪屏瞬切
+  const loadData = useCallback(async (id: string) => {
+    if (!id) return;
     setLoading(true);
     setError(null);
+    setFocusRequest(null);
     try {
-      const res = await fetch(`${API_BASE}/indicators/${selectedId}?range=${range}`);
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.message || `接口返回 ${res.status}`);
-      }
-      const j: IndicatorsResponse = await res.json();
-      setData(j);
-      // 区间切换后滚动回顶部(页面底部交互成功后 scrollTo(0) 红线)
-      window.scrollTo(0, 0);
+      const r = await fetch(`${API_BASE}/indicators/${encodeURIComponent(id)}?range=all`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const json: RawIndicatorsPayload = await r.json();
+      setData(json);
     } catch (e: any) {
-      setError(e?.message || '加载失败');
+      setError(`加载指标失败：${e.message}`);
       setData(null);
     } finally {
       setLoading(false);
     }
-  }, [selectedId, range]);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  // 区间>1年默认对数,短区间默认线性(手动切换保留)
-  const applyRangeDefaultScale = (r: string) => {
-    setRange(r);
-    setLogScale(r === 'all');
-  };
-
-  // ---- 图表构建(lightweight-charts v5 多 pane) ----
-  const seriesData = useMemo(() => {
-    if (!data) return null;
-    const at = (arr: (number | null)[] | undefined, i: number) => arr?.[i] ?? null;
-    return {
-      candles: data.candles.filter((c) => c.c !== null).map((c) => ({ time: c.date as Time, open: c.o!, high: c.h!, low: c.l!, close: c.c! })),
-      ma: Object.fromEntries(Object.entries(data.overlays.ma ?? {}).map(([k, arr]) => [
-        k,
-        data.candles.map((c, i) => ({ time: c.date as Time, value: at(arr, i) })).filter((p: any) => p.value !== null),
-      ])),
-      boll: Object.fromEntries(Object.entries(data.overlays.boll ?? {}).map(([k, arr]) => [
-        k,
-        data.candles.map((c, i) => ({ time: c.date as Time, value: at(arr, i) })).filter((p: any) => p.value !== null),
-      ])),
-      volume: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.volume?.v, i), vr: at(data.subcharts.volume?.volumeRatio, i), up: i > 0 && (c.c ?? 0) >= (data.candles[i - 1].c ?? 0) })).filter((p: any) => p.value !== null),
-      vma: Object.fromEntries(['vma5', 'vma10'].map((k) => [
-        k,
-        data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.volume?.[k], i) })).filter((p: any) => p.value !== null),
-      ])),
-      macdDif: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.macd?.dif, i) })).filter((p: any) => p.value !== null),
-      macdDea: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.macd?.dea, i) })).filter((p: any) => p.value !== null),
-      macdHist: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.macd?.hist, i) })).filter((p: any) => p.value !== null),
-      adx: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.adx?.adx, i) })).filter((p: any) => p.value !== null),
-      pdi: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.adx?.pdi, i) })).filter((p: any) => p.value !== null),
-      mdi: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.adx?.mdi, i) })).filter((p: any) => p.value !== null),
-      obv: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.obv?.obv, i) })).filter((p: any) => p.value !== null),
-      obvEma: data.candles.map((c, i) => ({ time: c.date as Time, value: at(data.subcharts.obv?.obvEma20, i) })).filter((p: any) => p.value !== null),
-    };
-  }, [data]);
+  }, []);
 
   useEffect(() => {
-    const el = chartRef.current;
-    if (!el || !seriesData) return;
-    el.innerHTML = '';
+    if (!selectedId) return;
+    loadData(selectedId);
+  }, [selectedId, loadData]);
 
-    const chart = createChart(el, {
-      autoSize: true,
-      layout: { background: { color: '#ffffff' }, textColor: '#475569', panes: { separatorColor: '#e2e8f0' } },
-      grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-      rightPriceScale: { borderColor: '#e2e8f0' },
-      timeScale: { borderColor: '#e2e8f0' },
-      height: 700,
-    });
-    chartApiRef.current = chart;
-    seriesRef.current = {};
-
-    // Pane 0:主图
-    const candle = chart.addSeries(CandlestickSeries, {
-      upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350',
-    }, 0);
-    candle.setData(seriesData.candles);
-    seriesRef.current.candle = candle;
-
-    const maColors: Record<string, string> = { ma20: '#2563eb', ma60: '#f59e0b', ma120: '#9333ea', ma250: '#64748b' };
-    for (const [k, arr] of Object.entries(seriesData.ma)) {
-      if (k !== 'ma20' && k !== 'ma60' && !(k === 'ma120' && showMa120) && !(k === 'ma250' && showMa120)) continue;
-      const s = chart.addSeries(LineSeries, { color: maColors[k] ?? '#666', lineWidth: 1, title: k.toUpperCase() }, 0);
-      s.setData(arr);
-      seriesRef.current[k] = s;
-    }
-    if (showBoll) {
-      const bollColors: Record<string, string> = { mid: '#0891b2', upper: '#d1d5db', lower: '#d1d5db' };
-      for (const [k, arr] of Object.entries(seriesData.boll)) {
-        const s = chart.addSeries(LineSeries, { color: bollColors[k] ?? '#ccc', lineWidth: 1, title: k, lineStyle: k === 'mid' ? 0 : 2 }, 0);
-        s.setData(arr);
-        seriesRef.current['boll_' + k] = s;
-      }
-    }
-
-    // Pane 1:成交量 + VMA(量比≥1.5 标色)
-    const vol = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, title: '成交量' }, 1);
-    vol.setData(seriesData.volume.map((p: any) => ({
-      time: p.time,
-      value: p.value,
-      color: p.vr !== null && p.vr >= 1.5 ? 'rgba(249,115,22,0.85)' : p.up ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)',
-    })));
-    seriesRef.current.vol = vol;
-    const vmaColors: Record<string, string> = { vma5: '#2563eb', vma10: '#f59e0b' };
-    for (const [k, arr] of Object.entries(seriesData.vma)) {
-      const s = chart.addSeries(LineSeries, { color: vmaColors[k], lineWidth: 1, title: k.toUpperCase() }, 1);
-      s.setData(arr);
-      seriesRef.current[k] = s;
-    }
-
-    // Pane 2:MACD(DIF/DEA + 柱体)
-    const hist = chart.addSeries(HistogramSeries, { title: 'MACD柱' }, 2);
-    hist.setData(seriesData.macdHist.map((p: any) => ({ time: p.time, value: p.value, color: p.value >= 0 ? 'rgba(38,166,154,0.7)' : 'rgba(239,83,80,0.7)' })));
-    seriesRef.current.macdHist = hist;
-    const dif = chart.addSeries(LineSeries, { color: '#2563eb', lineWidth: 1, title: 'DIF' }, 2);
-    dif.setData(seriesData.macdDif);
-    const dea = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1, title: 'DEA' }, 2);
-    dea.setData(seriesData.macdDea);
-    seriesRef.current.dif = dif;
-    seriesRef.current.dea = dea;
-
-    // Pane 3:ADX(20/25 参考线)
-    const adx = chart.addSeries(LineSeries, { color: '#7c3aed', lineWidth: 2, title: 'ADX' }, 3);
-    adx.setData(seriesData.adx);
-    adx.createPriceLine({ price: 20, color: 'rgba(100,116,139,0.6)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '20' });
-    adx.createPriceLine({ price: 25, color: 'rgba(249,115,22,0.6)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '25' });
-    seriesRef.current.adx = adx;
-    const pdi = chart.addSeries(LineSeries, { color: '#16a34a', lineWidth: 1, title: '+DI' }, 3);
-    pdi.setData(seriesData.pdi);
-    const mdi = chart.addSeries(LineSeries, { color: '#dc2626', lineWidth: 1, title: '-DI' }, 3);
-    mdi.setData(seriesData.mdi);
-    seriesRef.current.pdi = pdi;
-    seriesRef.current.mdi = mdi;
-
-    // Pane 4:OBV 双线(副图一律线性坐标)
-    const obv = chart.addSeries(LineSeries, { color: '#0891b2', lineWidth: 1, title: 'OBV' }, 4);
-    obv.setData(seriesData.obv);
-    const obvEma = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1, title: 'EMA20', lineStyle: 2 }, 4);
-    obvEma.setData(seriesData.obvEma);
-    seriesRef.current.obv = obv;
-    seriesRef.current.obvEma = obvEma;
-
-    // 主图加高,副图均分(副图一律线性坐标)
-    const panes = chart.panes();
-    if (panes.length === 5) {
-      panes[0].setStretchFactor(3.2);
-      for (let i = 1; i < 5; i++) panes[i].setStretchFactor(1);
-    }
-
-    // 对数坐标只作用于主图(pane 0),副图保持线性
+  const handleSelectInstrument = (inst: Instrument) => {
+    setSelectedId(inst.id);
+    setPickerOpen(false);
+    setPickerSearch('');
     try {
-      chart.priceScale('right', 0).applyOptions({ mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal });
-    } catch { /* 旧版本兼容,失败则保持线性 */ }
+      localStorage.setItem(LAST_INDEX_KEY, inst.id);
+    } catch {
+      /* ignore */
+    }
+    const next = new URLSearchParams(searchParams);
+    next.set('index', inst.id);
+    setSearchParams(next, { replace: true });
+  };
 
-    chart.timeScale().fitContent();
+  const handleStepInstrument = (delta: number) => {
+    if (instruments.length <= 1 || !selectedId) return;
+    const idx = instruments.findIndex((i) => i.id === selectedId);
+    if (idx < 0) return;
+    const nextIdx = (idx + delta + instruments.length) % instruments.length;
+    handleSelectInstrument(instruments[nextIdx]);
+  };
 
-    return () => {
-      chart.remove();
-      chartApiRef.current = null;
-      seriesRef.current = {};
-    };
-  }, [seriesData, showBoll, showMa120, logScale]);
+  const handleThemeChange = (next: ChartThemeMode) => {
+    setChartTheme(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
 
+  const currentInstrument = useMemo(
+    () => instruments.find((i) => i.id === selectedId) || null,
+    [instruments, selectedId],
+  );
+
+  const filteredInstruments = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (!q) return instruments;
+    return instruments.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        (i.code && i.code.toLowerCase().includes(q)) ||
+        (i.officialCode && i.officialCode.toLowerCase().includes(q)),
+    );
+  }, [instruments, pickerSearch]);
+
+  // 组装指定周期的 CleanBar
+  const bars = useMemo(() => buildCleanBars(data, timeframe), [data, timeframe]);
+
+  // 日线最新一根（用于顶部现价快照，不受周/月K 切换影响）
+  const latestDailyBar = useMemo(() => {
+    const daily = buildCleanBars(data, 'D');
+    return daily.length > 0 ? daily[daily.length - 1] : null;
+  }, [data]);
+
+  // K线信号打点（过滤中性的噪声信号或全部展示，默认展示全部核心信号）
+  const chartMarkers: KLineMarkerInput[] = useMemo(() => {
+    if (!data?.signals?.length) return [];
+    return data.signals.map((s) => ({
+      date: s.date,
+      text: SIGNAL_SHORT_MARKER[s.type] ?? s.type,
+      direction:
+        s.direction === 'bullish'
+          ? 'bullish'
+          : s.direction === 'bearish'
+            ? 'bearish'
+            : 'neutral',
+      tooltip: s.basis,
+    }));
+  }, [data]);
+
+  // 辅助指标最新值（直接常驻展示在右侧状态卡下方）
   const latestOptional = useMemo(() => {
     if (!data) return null;
     const last = (arr?: (number | null)[]) => {
       const a = arr ?? [];
-      for (let i = a.length - 1; i >= 0; i--) if (a[i] !== null && a[i] !== undefined) return a[i] as number;
+      for (let i = a.length - 1; i >= 0; i--) {
+        if (a[i] !== null && a[i] !== undefined) return a[i] as number;
+      }
       return null;
     };
     return {
@@ -293,145 +270,363 @@ function Main() {
       cmf: last(data.optional?.cmf),
       bias20: last(data.optional?.bias20),
       bias60: last(data.optional?.bias60),
-      atr14: last((data as any).optional?.atr14),
-      hv20: last((data as any).optional?.hv20),
+      atr14: last(data.optional?.atr14),
+      hv20: last(data.optional?.hv20),
     };
   }, [data]);
 
+  const filteredSignals = useMemo(() => {
+    const list = data?.signals ?? [];
+    if (signalFilter === 'all') return list;
+    return list.filter((s) => s.direction === signalFilter);
+  }, [data, signalFilter]);
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 py-4">
-        {/* 顶部控制条 */}
-        <div className="flex flex-wrap items-center gap-3 mb-3">
-          <select
-            className="px-3 py-1.5 border border-gray-300 rounded-md text-sm bg-white"
-            value={selectedId}
-            onChange={(e) => setSelectedId(e.target.value)}
-          >
-            <option value="">选择指数…</option>
-            {instruments.map((i) => (
-              <option key={i.id} value={i.id}>{i.name}{i.code ? ` (${i.code})` : ''}</option>
-            ))}
-          </select>
-          <div className="flex rounded-md overflow-hidden border border-gray-300 text-sm">
-            {RANGE_OPTIONS.map((r) => (
+    <div className="min-h-screen bg-gray-50 pb-10">
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-3">
+        {/* 顶部指数选择 + 实时快照 + 主题切换栏 */}
+        <div className="bg-white border border-gray-200 rounded-2xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            {/* 可搜索指数选择器 + 前后快切 */}
+            <div className="flex items-center gap-1" ref={pickerRef}>
               <button
-                key={r.value}
-                className={`px-3 py-1.5 ${range === r.value ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-100'}`}
-                onClick={() => applyRangeDefaultScale(r.value)}
+                type="button"
+                onClick={() => handleStepInstrument(-1)}
+                disabled={instruments.length <= 1}
+                className="w-8 h-9 rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-40 flex items-center justify-center"
+                title="上一个指数"
               >
-                {r.label}
+                ‹
               </button>
-            ))}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen((o) => !o)}
+                  className="h-9 px-3 rounded-lg border border-gray-300 bg-white hover:border-blue-500 flex items-center gap-2 text-sm font-bold text-gray-900 min-w-[180px] justify-between transition-colors"
+                >
+                  <span className="truncate">
+                    {currentInstrument
+                      ? `${currentInstrument.name}${currentInstrument.officialCode || currentInstrument.code ? ` (${currentInstrument.officialCode || currentInstrument.code})` : ''}`
+                      : '选择指数…'}
+                  </span>
+                  <svg className="w-4 h-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+
+                {pickerOpen && (
+                  <div className="absolute left-0 mt-1.5 w-72 bg-white border border-gray-200 rounded-xl shadow-xl z-40 overflow-hidden">
+                    <div className="p-2 border-b border-gray-100">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={pickerSearch}
+                        onChange={(e) => setPickerSearch(e.target.value)}
+                        placeholder="搜索指数名称或代码..."
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-gray-50">
+                      {filteredInstruments.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-gray-400">未找到匹配指数</div>
+                      ) : (
+                        filteredInstruments.map((inst) => (
+                          <button
+                            key={inst.id}
+                            type="button"
+                            onClick={() => handleSelectInstrument(inst)}
+                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors ${
+                              inst.id === selectedId
+                                ? 'bg-blue-50 text-blue-700 font-semibold'
+                                : 'text-gray-700 hover:bg-gray-50'
+                            }`}
+                          >
+                            <span className="truncate">{inst.name}</span>
+                            <span className="font-mono text-gray-400 ml-2 shrink-0">
+                              {inst.officialCode || inst.code || ''}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleStepInstrument(1)}
+                disabled={instruments.length <= 1}
+                className="w-8 h-9 rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-40 flex items-center justify-center"
+                title="下一个指数"
+              >
+                ›
+              </button>
+            </div>
+
+            {/* 最新收盘价与涨跌幅（A股红涨绿跌） */}
+            {latestDailyBar && (
+              <div className="flex items-baseline gap-2 tabular-nums">
+                <span className={`text-xl font-bold ${chgColorClass(latestDailyBar.change)}`}>
+                  {fmtPrice(latestDailyBar.c)}
+                </span>
+                {latestDailyBar.change !== null && latestDailyBar.changePercent !== null && (
+                  <span className={`text-xs font-semibold ${chgColorClass(latestDailyBar.change)}`}>
+                    {latestDailyBar.change > 0 ? '+' : ''}
+                    {latestDailyBar.change.toFixed(2)} ({latestDailyBar.changePercent > 0 ? '+' : ''}
+                    {latestDailyBar.changePercent.toFixed(2)}%)
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* 10态状态徽章 */}
+            {data?.state && (
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                  STATE_BADGE_CLASS[data.state.key] ?? 'bg-gray-100 text-gray-700 border-gray-200'
+                }`}
+              >
+                {data.state.label}
+              </span>
+            )}
+
+            {data?.asOfDate && (
+              <span className="text-xs text-gray-400 tabular-nums">截至 {data.asOfDate}</span>
+            )}
+            {loading && <span className="text-xs text-blue-600">加载中…</span>}
           </div>
-          <label className="flex items-center gap-1.5 text-sm text-gray-600">
-            <input type="checkbox" checked={logScale} onChange={(e) => setLogScale(e.target.checked)} />
-            对数坐标
-          </label>
-          <label className="flex items-center gap-1.5 text-sm text-gray-600">
-            <input type="checkbox" checked={showBoll} onChange={(e) => setShowBoll(e.target.checked)} />
-            BOLL
-          </label>
-          <label className="flex items-center gap-1.5 text-sm text-gray-600">
-            <input type="checkbox" checked={showMa120} onChange={(e) => setShowMa120(e.target.checked)} />
-            MA120/250
-          </label>
-          {data?.asOfDate && <span className="text-xs text-gray-400">数据截至 {data.asOfDate}</span>}
-          {loading && <span className="text-xs text-blue-500">加载中…</span>}
+
+          {/* 右侧：日间白底 / 专业暗黑 皮肤切换 */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="hidden xl:inline text-gray-400">滚轮缩放 · 拖拽平移</span>
+            <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
+              <button
+                type="button"
+                onClick={() => handleThemeChange('light')}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  chartTheme === 'light'
+                    ? 'bg-white text-gray-900 shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900'
+                }`}
+              >
+                日间白底
+              </button>
+              <button
+                type="button"
+                onClick={() => handleThemeChange('dark')}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  chartTheme === 'dark'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-gray-500 hover:text-gray-900'
+                }`}
+              >
+                专业暗黑
+              </button>
+            </div>
+          </div>
         </div>
 
         {error && (
-          <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded text-red-800 text-sm">
-            {error}
-            <button className="ml-3 underline" onClick={() => loadData()}>重试</button>
+          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm flex items-center justify-between">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="px-3 py-1 bg-red-600 text-white rounded-lg text-xs"
+              onClick={() => loadData(selectedId)}
+            >
+              重试
+            </button>
           </div>
         )}
 
-        {/* 状态徽章 + 依据 */}
-        {data?.state && (
-          <div className="mb-3 p-3 bg-white border border-gray-200 rounded-lg">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className={`px-2.5 py-1 rounded-full text-sm font-medium ${STATE_COLOR[data.state.key] ?? 'bg-gray-100'}`}>
-                {data.state.label}
-              </span>
-              <span className="text-xs text-gray-400">{data.state.date}</span>
-            </div>
-            <ul className="mt-2 text-sm text-gray-600 space-y-0.5">
-              {(data.state.basis ?? []).map((b, i) => <li key={i}>· {b}</li>)}
-            </ul>
-          </div>
-        )}
         {data && !data.state && data.message && (
-          <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-amber-800 text-sm">{data.message}</div>
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-sm">
+            {data.message}
+          </div>
         )}
 
-        {/* 图表 */}
-        <div className="bg-white border border-gray-200 rounded-lg p-2">
-          <div ref={chartRef} className="w-full" style={{ height: 700 }} />
-        </div>
+        {/* 主体两栏布局：左 9 列券商 K 线工作区 + 右 3 列状态机与可点击定位信号栏 */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+          {/* 左：券商级 K 线主容器 */}
+          <div className="lg:col-span-9 min-w-0">
+            <BrokerageKLineChart
+              bars={bars}
+              timeframe={timeframe}
+              onTimeframeChange={setTimeframe}
+              theme={chartTheme}
+              markers={chartMarkers}
+              focusRequest={focusRequest}
+              defaultRangeKey="6m"
+            />
+          </div>
 
-        {/* 更多指标(第二梯队,首期只出数据不上图) */}
-        <div className="mt-3 bg-white border border-gray-200 rounded-lg">
-          <button
-            className="w-full px-4 py-2 text-left text-sm font-medium text-gray-700 flex justify-between"
-            onClick={() => { setShowMore(!showMore); window.scrollTo(0, 0); }}
-          >
-            <span>更多指标(RSI / CMF / BIAS / ATR / HV)</span>
-            <span>{showMore ? '▲' : '▼'}</span>
-          </button>
-          {showMore && latestOptional && (
-            <div className="px-4 pb-3 grid grid-cols-2 md:grid-cols-6 gap-2 text-sm">
-              {[
-                ['RSI(14)', latestOptional.rsi],
-                ['CMF(20)', latestOptional.cmf],
-                ['BIAS20', latestOptional.bias20],
-                ['BIAS60', latestOptional.bias60],
-                ['ATR(14)', latestOptional.atr14],
-                ['HV(20)年化', latestOptional.hv20 === null ? null : `${(latestOptional.hv20 * 100).toFixed(1)}%`],
-              ].map(([label, v]) => (
-                <div key={label as string} className="p-2 bg-gray-50 rounded">
-                  <div className="text-xs text-gray-400">{label as string}</div>
-                  <div className="text-gray-800">{v === null || v === undefined ? '—' : String(v)}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+          {/* 右：10态状态依据 + 辅助指标 + 近期信号定位栏 */}
+          <div className="lg:col-span-3 space-y-3 min-w-0">
+            {/* 10态状态机卡 */}
+            <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold text-gray-500">10态趋势状态机</h2>
+                {data?.state?.date && (
+                  <span className="text-xs text-gray-400 tabular-nums">{data.state.date}</span>
+                )}
+              </div>
 
-        {/* 信号列表(近 30 条) */}
-        <div className="mt-3 bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-2 text-sm font-medium text-gray-700 border-b border-gray-100">近期信号(近 30 条)</div>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-gray-400 border-b border-gray-100">
-                <th className="px-4 py-1.5">日期</th>
-                <th className="px-4 py-1.5">类型</th>
-                <th className="px-4 py-1.5">方向</th>
-                <th className="px-4 py-1.5">依据</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(data?.signals ?? []).map((s, i) => (
-                <tr key={i} className="border-b border-gray-50">
-                  <td className="px-4 py-1.5 whitespace-nowrap text-gray-500">{s.date}</td>
-                  <td className="px-4 py-1.5 whitespace-nowrap">{SIGNAL_TYPE_LABEL[s.type] ?? s.type}</td>
-                  <td className="px-4 py-1.5">
-                    <span className={`px-1.5 py-0.5 rounded text-xs ${s.direction === 'bullish' ? 'bg-green-100 text-green-700' : s.direction === 'bearish' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-600'}`}>
-                      {s.direction === 'bullish' ? '看多' : s.direction === 'bearish' ? '看空' : '中性'}
+              {data?.state ? (
+                <>
+                  <div>
+                    <span
+                      className={`inline-flex px-2.5 py-1 rounded-lg text-sm font-bold border ${
+                        STATE_BADGE_CLASS[data.state.key] ?? 'bg-gray-100 text-gray-700 border-gray-200'
+                      }`}
+                    >
+                      {data.state.label}
                     </span>
-                  </td>
-                  <td className="px-4 py-1.5 text-gray-600">{s.basis}</td>
-                </tr>
-              ))}
-              {(data?.signals ?? []).length === 0 && (
-                <tr><td className="px-4 py-3 text-gray-400" colSpan={4}>暂无信号</td></tr>
+                  </div>
+                  <ul className="text-xs text-gray-600 space-y-1.5 leading-relaxed">
+                    {(data.state.basis ?? []).map((b, i) => (
+                      <li key={i} className="flex gap-1.5">
+                        <span className="text-gray-400 shrink-0">•</span>
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <div className="text-xs text-gray-400">暂无状态评估数据</div>
               )}
-            </tbody>
-          </table>
+
+              {/* 辅助指标 6 宫格（常驻清晰展示，无需跳转滚动） */}
+              {latestOptional && (
+                <div className="pt-3 border-t border-gray-100 grid grid-cols-2 gap-2 text-xs tabular-nums">
+                  {[
+                    {
+                      label: 'BIAS20',
+                      val:
+                        latestOptional.bias20 === null
+                          ? '—'
+                          : `${latestOptional.bias20 > 0 ? '+' : ''}${latestOptional.bias20.toFixed(2)}%`,
+                      cls: chgColorClass(latestOptional.bias20),
+                    },
+                    {
+                      label: 'BIAS60',
+                      val:
+                        latestOptional.bias60 === null
+                          ? '—'
+                          : `${latestOptional.bias60 > 0 ? '+' : ''}${latestOptional.bias60.toFixed(2)}%`,
+                      cls: chgColorClass(latestOptional.bias60),
+                    },
+                    {
+                      label: 'RSI(14)',
+                      val: latestOptional.rsi === null ? '—' : latestOptional.rsi.toFixed(1),
+                      cls: 'text-gray-900',
+                    },
+                    {
+                      label: 'CMF(20)',
+                      val: latestOptional.cmf === null ? '—' : latestOptional.cmf.toFixed(3),
+                      cls: chgColorClass(latestOptional.cmf),
+                    },
+                    {
+                      label: 'ATR(14)',
+                      val: latestOptional.atr14 === null ? '—' : latestOptional.atr14.toFixed(2),
+                      cls: 'text-gray-900',
+                    },
+                    {
+                      label: 'HV(20)年化',
+                      val:
+                        latestOptional.hv20 === null
+                          ? '—'
+                          : `${(latestOptional.hv20 * 100).toFixed(1)}%`,
+                      cls: 'text-gray-900',
+                    },
+                  ].map((item) => (
+                    <div key={item.label} className="p-2 rounded-lg bg-gray-50 border border-gray-100">
+                      <div className="text-[11px] text-gray-400">{item.label}</div>
+                      <div className={`font-semibold mt-0.5 ${item.cls}`}>{item.val}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 近期信号列表（点击直接定位 K 线） */}
+            <div className="bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-gray-100 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-gray-700">
+                  近期信号 ({filteredSignals.length})
+                </span>
+                <div className="inline-flex items-center gap-1 text-[11px]">
+                  {(
+                    [
+                      { k: 'all', l: '全部' },
+                      { k: 'bullish', l: '看多' },
+                      { k: 'bearish', l: '看空' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.k}
+                      type="button"
+                      onClick={() => setSignalFilter(f.k)}
+                      className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                        signalFilter === f.k
+                          ? 'bg-gray-900 text-white'
+                          : 'text-gray-500 hover:bg-gray-100'
+                      }`}
+                    >
+                      {f.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-gray-100">
+                {filteredSignals.length === 0 ? (
+                  <div className="p-5 text-center text-xs text-gray-400">暂无匹配信号</div>
+                ) : (
+                  filteredSignals.map((s, idx) => {
+                    const isBull = s.direction === 'bullish';
+                    const isBear = s.direction === 'bearish';
+                    return (
+                      <button
+                        key={`${s.date}-${s.type}-${idx}`}
+                        type="button"
+                        onClick={() => setFocusRequest({ date: s.date, seq: Date.now() })}
+                        className="w-full px-4 py-2.5 text-left hover:bg-blue-50/50 transition-colors group"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0 ${
+                                isBull
+                                  ? 'bg-red-50 text-red-600'
+                                  : isBear
+                                    ? 'bg-green-50 text-green-700'
+                                    : 'bg-gray-100 text-gray-600'
+                              }`}
+                            >
+                              {SIGNAL_TYPE_LABEL[s.type] ?? s.type}
+                            </span>
+                            <span className="text-xs text-gray-400 tabular-nums">{s.date}</span>
+                          </div>
+                          <span className="text-[11px] text-blue-600 opacity-70 group-hover:opacity-100 shrink-0">
+                            定位
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500 mt-1 line-clamp-2 leading-relaxed">
+                          {s.basis}
+                        </p>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div className="mt-3 text-xs text-gray-400">
-          ⓘ {data?.disclaimer ?? '仅供参考,不构成投资建议'}
+        <div className="text-xs text-gray-400">
+          ⓘ {data?.disclaimer ?? '仅供参考，不构成投资建议'}
         </div>
       </div>
     </div>
