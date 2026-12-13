@@ -17,6 +17,7 @@ import { KLinePattern } from '../kline-patterns/entities/kline-pattern.entity';
 import { PositionUpdateService } from '../simulation-portfolio/services/position-update.service';
 import { MacroCollectorService } from '../macro/macro-collector.service';
 import { NotificationService } from '../notification/notification.service';
+import { TradeSignalService } from '../notification/trade-signal.service';
 import { IndicatorsCronService } from '../indicators/indicators-cron.service';
 
 // 预定义的 Cron 任务配置
@@ -159,6 +160,22 @@ export const DEFAULT_CRON_CONFIGS: Partial<CronConfig>[] = [
     isEnabled: true,
   },
   {
+    taskName: 'tradeSignalPostCloseNotify',
+    cronExpression: '0 17 * * 1-5',
+    displayName: 'ETF买卖信号推送(盘后A/H+行业)',
+    description: '工作日17:00先幂等补齐当日A股/行业指标，再扫描S/A级买卖共振标的与宏观天气推送飞书群（无信号日发极简报平安）',
+    category: '通知',
+    isEnabled: true,
+  },
+  {
+    taskName: 'tradeSignalPreMarketNotify',
+    cronExpression: '45 8 * * 2-6',
+    displayName: 'ETF买卖信号推送(盘前海外+贵金属)',
+    description: '周二至周六08:45先幂等刷新隔夜美股/贵金属指标，再扫描海外与贵金属S/A级信号及宏观天气推送飞书群',
+    category: '通知',
+    isEnabled: true,
+  },
+  {
     taskName: 'indicatorBatchAStock',
     cronExpression: '25 15 * * *',
     displayName: '指标计算(A股批次)',
@@ -225,6 +242,7 @@ export class CronConfigService implements OnModuleInit {
     private positionUpdateService: PositionUpdateService,
     private macroCollectorService: MacroCollectorService,
     private notificationService: NotificationService,
+    private tradeSignalService: TradeSignalService,
     private indicatorsCronService: IndicatorsCronService,
   ) {}
 
@@ -332,6 +350,16 @@ export class CronConfigService implements OnModuleInit {
       // 通知任务
       case 'macroDailyNotify':
         return this.notificationService.notifyMacroDaily();
+      case 'tradeSignalPostCloseNotify':
+        await this.indicatorsCronService.runBatch('aStock').catch((e) => {
+          this.logger.warn(`盘后信号推送前刷新A股指标失败(忽略继续): ${e.message}`);
+        });
+        return this.tradeSignalService.notifyTradeSignals({ session: 'post_close' });
+      case 'tradeSignalPreMarketNotify':
+        await this.indicatorsCronService.runBatch('usPrecious').catch((e) => {
+          this.logger.warn(`盘前信号推送前刷新海外指标失败(忽略继续): ${e.message}`);
+        });
+        return this.tradeSignalService.notifyTradeSignals({ session: 'pre_market' });
 
       // 技术指标批次任务
       case 'indicatorBatchAStock':

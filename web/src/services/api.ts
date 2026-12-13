@@ -787,3 +787,133 @@ export async function sendNotificationTest(): Promise<{ success: boolean; messag
   }
   return response.json();
 }
+
+export type SignalSession = 'post_close' | 'pre_market' | 'all';
+
+export interface TradeSignalItem {
+  indexId: string;
+  indexCode: string;
+  indexName: string;
+  category: 'broad' | 'sector' | 'overseas';
+  tradeDate: string;
+  closePrice: number | null;
+  action: 'buy' | 'sell';
+  tier: 'S' | 'A';
+  score: number;
+  comboTag: string;
+  reasons: string[];
+  stateKey: string;
+  stateLabel: string;
+  matchedPattern: {
+    tradeDate: string;
+    patternType: string;
+    patternName: string;
+    signal: 'buy' | 'sell' | 'neutral';
+    confidence: number;
+  } | null;
+  supportLevel?: number | null;
+  supportLabel?: string | null;
+  supportDate?: string | null;
+  resistanceLevel?: number | null;
+  resistanceLabel?: string | null;
+  resistanceDate?: string | null;
+  etf: { code: string; name: string } | null;
+  upgradedFromA?: boolean;
+  upsidePct?: number | null;
+  downsidePct?: number | null;
+  riskRewardRatio?: number | null;
+}
+
+export interface TradeSignalScanResult {
+  tradeDate: string;
+  session: SignalSession;
+  scannedCount: number;
+  suppressedCount: number;
+  buys: TradeSignalItem[];
+  sells: TradeSignalItem[];
+  macroWeather: {
+    mood: 'warm' | 'neutral' | 'tight';
+    moodLabel: string;
+    positionAdvice: string;
+    headline: string;
+    asOfDate: string;
+    highlights: string[];
+  };
+  feishuPreview: {
+    title: string;
+    markdown: string;
+  };
+}
+
+export interface EtfMappingRow {
+  indexId: string;
+  code: string;
+  officialCode: string | null;
+  name: string;
+  category: 'broad' | 'sector' | 'overseas';
+  participateInKlinePattern: boolean;
+  etf: { code: string; name: string } | null;
+  isCustomEtf: boolean;
+}
+
+export async function getTradeSignalPreview(params?: {
+  date?: string;
+  session?: SignalSession;
+}): Promise<{ success: boolean; data: TradeSignalScanResult }> {
+  const sp = new URLSearchParams();
+  if (params?.date) sp.set('date', params.date);
+  if (params?.session) sp.set('session', params.session);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
+  const response = await fetch(`${API_BASE_URL}/trade-signals/preview${qs}`);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.message || `获取信号失败: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function notifyTradeSignalsNow(params?: {
+  date?: string;
+  session?: SignalSession;
+}): Promise<{ success: boolean; message: string; data: TradeSignalScanResult }> {
+  const response = await fetch(`${API_BASE_URL}/trade-signals/notify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params || {}),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    const msg = Array.isArray(error.message) ? error.message.join('；') : error.message;
+    throw new Error(msg || `推送失败: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function getTradeSignalEtfMappings(): Promise<{
+  success: boolean;
+  total: number;
+  data: EtfMappingRow[];
+}> {
+  const response = await fetch(`${API_BASE_URL}/trade-signals/etf-mappings`);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.message || `获取ETF映射失败: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function updateTradeSignalEtfMapping(
+  indexId: string,
+  payload: { etfCode?: string; etfName?: string },
+): Promise<{ success: boolean; data: { indexId: string; etf: { code: string; name: string } | null } }> {
+  const response = await fetch(`${API_BASE_URL}/trade-signals/etf-mappings/${indexId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.message || `保存失败: ${response.status}`);
+  }
+  return response.json();
+}

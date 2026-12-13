@@ -23,6 +23,7 @@ import TechnicalIndicators from './components/TechnicalIndicators';
 import { AdminLogin } from './components/AdminLogin';
 import { ChangePassword } from './components/ChangePassword';
 import { NotificationConfig } from './components/NotificationConfig';
+import { TradeSignalCenter } from './components/TradeSignalCenter';
 import { getLatestRanking, getRankingByDate } from './services/api';
 import type { TrendRankingItem } from './types/trend';
 import { INDEX_TYPE, type IndexType } from './types/index-type';
@@ -381,6 +382,7 @@ function AdminLayout() {
         { path: '/admin/trend-analysis', label: '趋势分析', icon: '📉' },
         { path: '/admin/kline-patterns', label: 'K线形态', icon: '🕯️' },
         { path: '/admin/kline-pattern-verification', label: '形态验证', icon: '🔍' },
+        { path: '/admin/trade-signals', label: '买卖信号中心', icon: '🎯' },
         { path: '/indicators', label: '技术指标', icon: '🧭' },
       ],
     },
@@ -516,6 +518,7 @@ function AdminLayout() {
             <Route path="trend-analysis" element={<TrendAnalysisManagement />} />
             <Route path="kline-patterns" element={<KLinePatternManagement />} />
             <Route path="kline-pattern-verification" element={<KLinePatternVerification />} />
+            <Route path="trade-signals" element={<TradeSignalCenter />} />
             <Route path="trading-instruments" element={<TradingInstrumentManagement />} />
             <Route path="simulation-accounts" element={<SimulationAccountManagement />} />
             <Route path="grid-backtest" element={<GridBacktest />} />
