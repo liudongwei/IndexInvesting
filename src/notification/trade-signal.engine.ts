@@ -497,8 +497,15 @@ function formatSignalLine(item: TradeSignalItem): string {
       ? `阻 ${item.resistanceLevel.toFixed(2)}(${item.resistanceLabel || '阻挡'}${item.resistanceDate ? ' ' + item.resistanceDate.slice(5, 10) : ''})`
       : `阻 —(${item.resistanceLabel || '无'})`;
   const rrPart =
-    typeof item.riskRewardRatio === 'number' && Number.isFinite(item.riskRewardRatio)
-      ? ` · 空间比 ${item.riskRewardRatio.toFixed(1)}:1`
+    item.action === 'buy' &&
+    typeof item.riskRewardRatio === 'number' &&
+    Number.isFinite(item.riskRewardRatio) &&
+    item.riskRewardRatio > 0
+      ? ` · 盈亏空间比 ${item.riskRewardRatio.toFixed(1)}:1`
+      : item.action === 'sell' &&
+        typeof item.downsidePct === 'number' &&
+        Number.isFinite(item.downsidePct)
+      ? ` · 距下方支撑 -${item.downsidePct.toFixed(1)}%`
       : '';
   const candlePart = item.matchedPattern
     ? ` | 形态：${item.matchedPattern.patternName}(${(item.matchedPattern.confidence * 100).toFixed(0)}%)`

@@ -267,11 +267,13 @@ export function TradeSignalCenter() {
               )}
             </span>
 
-            {typeof item.riskRewardRatio === 'number' && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">
-                空间比 {item.riskRewardRatio.toFixed(1)}:1
-              </span>
-            )}
+            {isBuy &&
+              typeof item.riskRewardRatio === 'number' &&
+              item.riskRewardRatio > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">
+                  盈亏空间比 {item.riskRewardRatio.toFixed(1)}:1
+                </span>
+              )}
           </div>
 
           <Link
