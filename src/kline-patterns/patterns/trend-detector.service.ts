@@ -177,13 +177,13 @@ export class TrendDetectorService {
     const sSlope = this.tanh(slope * 100 * r2);
     this.logger.debug(`因子1-回归分析: 斜率=${slope.toFixed(6)}, R²=${r2.toFixed(4)}, 标准化后=${sSlope.toFixed(4)}`);
 
-    // 2. Kaufman 效率系数
-    const er = this.efficiencyRatio(klines.map((k) => k.close), 20) ?? 0;
+    // 2. Kaufman 效率系数（严格切片到 endIndex，杜绝未来函数泄露）
+    const all = klines.slice(0, endIndex + 1);
+    const er = this.efficiencyRatio(all.map((k) => k.close), 20) ?? 0;
     const sEr = this.clamp(er, -1, 1);
     this.logger.debug(`因子2-Kaufman效率系数: 原始值=${er.toFixed(4)}, 标准化后=${sEr.toFixed(4)}`);
 
     // 3. 均线排列（ATR归一化）
-    const all = klines.slice(0, endIndex + 1);
     const a = this.atr(all)[endIndex] ?? 0;
     const ma10 = this.sma(all.map((k) => k.close), 10)[endIndex] ?? 0;
     const ma20 = this.sma(all.map((k) => k.close), 20)[endIndex] ?? 0;
@@ -489,7 +489,8 @@ export class TrendDetectorService {
     const ssRes = y.reduce((acc, v, i) => acc + (v - (meanY + slope * (i - meanX))) ** 2, 0);
     const r2 = ssTot === 0 ? 0 : 1 - ssRes / ssTot;
     
-    return { slope: slope / meanY, r2: Math.max(0, Math.min(1, r2)) };
+    const normSlope = Math.abs(meanY) > 1e-9 ? slope / meanY : 0;
+    return { slope: normSlope, r2: Math.max(0, Math.min(1, r2)) };
   }
 
   /**

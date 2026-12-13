@@ -71,8 +71,11 @@ export function KLinePatternManagement() {
     loadPatterns();
   }, [page, selectedindexId, startDate, endDate, isRealtime, trendState, marketPosition, patternName, signal]);
 
-  // 格式化日期
+  // 安全格式化日期（避免 YYYY-MM-DD 按 UTC 解析跨天）
   const formatDate = (dateStr: string) => {
+    if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+      return dateStr.slice(0, 10);
+    }
     const date = new Date(dateStr);
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   };
@@ -106,14 +109,14 @@ export function KLinePatternManagement() {
     }
   };
 
-  // 获取市场阶段位置样式
+  // 获取市场阶段位置样式（A股红涨绿跌）
   const getMarketPositionClass = (pos?: string) => {
     switch (pos) {
-      case 'top': return 'bg-orange-100 text-orange-800';
-      case 'bottom': return 'bg-emerald-100 text-emerald-800';
-      case 'up': return 'bg-green-100 text-green-800';
-      case 'down': return 'bg-red-100 text-red-800';
-      case 'flat': return 'bg-gray-100 text-gray-800';
+      case 'top': return 'bg-amber-100 text-amber-800';
+      case 'bottom': return 'bg-sky-100 text-sky-800';
+      case 'up': return 'bg-red-100 text-red-800';
+      case 'down': return 'bg-green-100 text-green-800';
+      case 'flat': return 'bg-gray-100 text-gray-700';
       default: return 'bg-gray-100 text-gray-500';
     }
   };
@@ -385,10 +388,10 @@ export function KLinePatternManagement() {
                         <span
                           className={`inline-flex px-2 py-1 text-xs font-medium rounded-full ${
                             pattern.trendState === 'uptrend'
-                              ? 'bg-green-100 text-green-800'
-                              : pattern.trendState === 'downtrend'
                               ? 'bg-red-100 text-red-800'
-                              : 'bg-gray-100 text-gray-800'
+                              : pattern.trendState === 'downtrend'
+                              ? 'bg-green-100 text-green-800'
+                              : 'bg-gray-100 text-gray-700'
                           }`}
                         >
                           {getTrendStateText(pattern.trendState)}
@@ -423,10 +426,10 @@ export function KLinePatternManagement() {
                         <span
                           className={`inline-flex px-2 py-1 text-xs font-medium rounded-full ${
                             pattern.signal === 'buy'
-                              ? 'bg-green-100 text-green-800'
-                              : pattern.signal === 'sell'
                               ? 'bg-red-100 text-red-800'
-                              : 'bg-gray-100 text-gray-800'
+                              : pattern.signal === 'sell'
+                              ? 'bg-green-100 text-green-800'
+                              : 'bg-gray-100 text-gray-700'
                           }`}
                         >
                           {getSignalText(pattern.signal)}

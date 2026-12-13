@@ -49,7 +49,8 @@ export class KLinePatternService {
   async analyzeKLinePattern(
     indexId: string,
     tradeDate: Date,
-    isRealtime: boolean = false
+    isRealtime: boolean = false,
+    saveToDb: boolean = true,
   ): Promise<KLineAnalysisResult | null> {
     try {
       // 获取历史K线数据：400根用于阶段位置（regime 最长 MA200 + 120根通道），
@@ -84,9 +85,11 @@ export class KLinePatternService {
       const actualTradeDate: Date = this.toLocalDate(candles[0].date);
 
       const trendCandles = candles.slice(0, 100);
+      // 前序趋势判定：优先排除当天反转K线本身（candles.slice(1)），避免当天大阴/大阳把原有明确趋势拉偏成横盘
+      const priorTrendCandles = candles.length > 66 ? candles.slice(1, 101) : trendCandles;
 
-      // 1. 趋势分析（基于最近100根，行为与旧版一致）
-      const trendAnalysis = this.trendDetector.analyzeTrend(trendCandles);
+      // 1. 前序趋势分析
+      const trendAnalysis = this.trendDetector.analyzeTrend(priorTrendCandles);
 
       // 1.5 市场阶段位置分析（基于最近400根，识别顶部/底部/上涨/下跌/横盘）
       const position = this.marketPositionClassifier.classify(candles);
@@ -96,23 +99,27 @@ export class KLinePatternService {
 
       // 单根 K 线形态
       let singlePatterns = this.singleCandlePatterns.detect(trendCandles);
-      // 根据趋势状态解析形态名称
-      singlePatterns = singlePatterns.map(pattern => 
-        this.resolvePatternByTrend(pattern, trendAnalysis.trendState)
-      ).filter(p => p !== null) as PatternResult[];
-      patterns.push(...singlePatterns);
-      
+      // 根据前序趋势状态解析需要上下文的形态名称（锤子/上吊、倒锤子/射击之星）
+      singlePatterns = singlePatterns
+        .map((pattern) => this.resolvePatternByTrend(pattern, trendAnalysis.trendState))
+        .filter((p) => p !== null) as PatternResult[];
+
       // 双根 K 线形态
       const doublePatterns = this.twoCandlePatterns.detect(trendCandles);
-      patterns.push(...doublePatterns);
-      
+
       // 三根 K 线形态
       const triplePatterns = this.threeCandlePatterns.detect(trendCandles);
-      patterns.push(...triplePatterns);
-      
+
       // 孕线形态
       const haramiPatterns = this.haramiPatterns.detect(trendCandles);
-      patterns.push(...haramiPatterns);
+
+      // 若已检出「十字孕线」，去重掉冗余的独立「十字星」，避免同日重复报警
+      const hasHaramiDoji = haramiPatterns.some((p) => p.patternType === 'harami_doji');
+      if (hasHaramiDoji) {
+        singlePatterns = singlePatterns.filter((p) => p.patternType !== 'doji');
+      }
+
+      patterns.push(...singlePatterns, ...doublePatterns, ...triplePatterns, ...haramiPatterns);
 
       // 2.5 按所处市场阶段位置对形态置信度做降权/保留（不删除、不翻转信号）
       const reweighted = patterns.map(p => this.applyPositionWeighting(p, position));
@@ -136,6 +143,18 @@ export class KLinePatternService {
         infoMessage = `所选日期${requestedStr}非交易日，已按最后交易日${actualStr}计算`;
       }
 
+      const recentCandles = candles
+        .slice(0, 20)
+        .reverse()
+        .map((c) => ({
+          date: this.fmtDate(this.toLocalDate(c.date)),
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume ?? null,
+        }));
+
       const result: KLineAnalysisResult = {
         tradeDate: actualTradeDate,
         isIntraday,
@@ -147,17 +166,17 @@ export class KLinePatternService {
         positionDescription: position.description,
         channelPosition: position.channelPosition,
         patterns: reweighted,
-        primaryPattern
+        primaryPattern,
+        recentCandles,
       };
 
-      // 如果是静态计算，保存到数据库（tradeDate=实际K线交易日）
-      if (!isRealtime && primaryPattern) {
-        await this.savePatternResult(indexId, result.tradeDate, result, false);
-      }
-      
-      // 如果是实时计算，也保存到数据库（标记为实时）
-      if (isRealtime && primaryPattern) {
-        await this.savePatternResult(indexId, result.tradeDate, result, true);
+      // 按 saveToDb 决定是否落库；若当日重算后无形态，则清理该交易日旧残留记录，防止脏数据滞留
+      if (saveToDb) {
+        if (primaryPattern) {
+          await this.savePatternResult(indexId, result.tradeDate, result, isRealtime);
+        } else {
+          await this.deletePatternByDate(indexId, result.tradeDate, isRealtime);
+        }
       }
 
       return result;
@@ -254,9 +273,12 @@ export class KLinePatternService {
    */
   async batchCalculateForVerification(
     indexIds: string[],
-    tradeDate: Date
+    tradeDate: Date,
+    saveToDb: boolean = false,
   ): Promise<any[]> {
-    this.logger.log(`开始批量计算 ${indexIds.length} 个指数的K线形态，日期: ${tradeDate}`);
+    this.logger.log(
+      `开始批量计算 ${indexIds.length} 个指数的K线形态，日期: ${this.fmtDate(tradeDate)}，写库=${saveToDb}`,
+    );
 
     const results: any[] = [];
 
@@ -269,13 +291,13 @@ export class KLinePatternService {
             indexId,
             indexName: '未知',
             success: false,
-            error: '指数不存在'
+            error: '指数不存在',
           });
           continue;
         }
 
-        // 分析K线形态
-        const analysisResult = await this.analyzeKLinePattern(indexId, tradeDate, false);
+        // 分析K线形态（默认 saveToDb=false 只读试算，不污染正式库）
+        const analysisResult = await this.analyzeKLinePattern(indexId, tradeDate, false, saveToDb);
 
         if (analysisResult) {
           results.push({
@@ -283,33 +305,40 @@ export class KLinePatternService {
             indexName: index.name,
             indexCode: index.code,
             officialCode: index.officialCode,
-            tradeDate: analysisResult.tradeDate,
+            tradeDate: this.fmtDate(analysisResult.tradeDate),
             success: true,
+            savedToDb: saveToDb,
             trendState: analysisResult.trendState,
+            trendScore: analysisResult.trendScore,
             marketPosition: analysisResult.marketPosition,
             positionDescription: analysisResult.positionDescription,
-            primaryPattern: analysisResult.primaryPattern ? {
-              patternType: analysisResult.primaryPattern.patternType,
-              patternName: analysisResult.primaryPattern.patternName,
-              confidence: analysisResult.primaryPattern.confidence,
-              signal: analysisResult.primaryPattern.signal
-            } : null,
-            allPatterns: analysisResult.patterns.map(p => ({
+            primaryPattern: analysisResult.primaryPattern
+              ? {
+                  patternType: analysisResult.primaryPattern.patternType,
+                  patternName: analysisResult.primaryPattern.patternName,
+                  confidence: analysisResult.primaryPattern.confidence,
+                  signal: analysisResult.primaryPattern.signal,
+                }
+              : null,
+            allPatterns: analysisResult.patterns.map((p) => ({
               patternType: p.patternType,
               patternName: p.patternName,
               confidence: p.confidence,
               signal: p.signal,
               description: p.description,
-              metadata: p.metadata
+              metadata: p.metadata,
             })),
-            message: analysisResult.infoMessage || '计算成功'
+            recentCandles: analysisResult.recentCandles ?? [],
+            message:
+              (analysisResult.infoMessage || '计算成功') +
+              (saveToDb ? '（已写入库）' : '（只读试算）'),
           });
         } else {
           results.push({
             indexId,
             indexName: index.name,
             success: false,
-            error: '数据不足或计算失败'
+            error: '数据不足或计算失败',
           });
         }
       } catch (error) {
@@ -547,10 +576,25 @@ export class KLinePatternService {
 
     if (existing) {
       await this.klinePatternRepo.update(existing.id, patternData);
-      this.logger.debug(`更新${isRealtime ? '实时' : '静态'}K线形态: 指数${indexId}, 日期${tradeDate}`);
+      this.logger.debug(`更新${isRealtime ? '实时' : '静态'}K线形态: 指数${indexId}, 日期${this.fmtDate(tradeDate)}`);
     } else {
       await this.klinePatternRepo.insert(patternData);
-      this.logger.debug(`插入${isRealtime ? '实时' : '静态'}K线形态: 指数${indexId}, 日期${tradeDate}`);
+      this.logger.debug(`插入${isRealtime ? '实时' : '静态'}K线形态: 指数${indexId}, 日期${this.fmtDate(tradeDate)}`);
+    }
+  }
+
+  /**
+   * 清理指定交易日不再存在的旧形态记录（避免算法/数据修正后旧记录残留）
+   */
+  private async deletePatternByDate(
+    indexId: string,
+    tradeDate: Date,
+    isRealtime: boolean = false,
+  ): Promise<void> {
+    const existing = await this.getPatternByDate(indexId, tradeDate, isRealtime);
+    if (existing) {
+      await this.klinePatternRepo.delete(existing.id);
+      this.logger.debug(`清理无形态旧记录: 指数${indexId}, 日期${this.fmtDate(tradeDate)}`);
     }
   }
 
@@ -732,14 +776,13 @@ export class KLinePatternService {
       return pattern;
     }
 
-    // 横盘趋势不显示锤子线/上吊线等形态
-    if (trendState === 'sideways') {
+    // 横盘趋势或数据不足（unknown）不触发锤子线/上吊线/倒锤子/射击之星
+    if (trendState !== 'uptrend' && trendState !== 'downtrend') {
       return null;
     }
 
     const isUptrend = trendState === 'uptrend';
-    
-    // 根据趋势状态选择对应的名称和描述
+
     const finalName = isUptrend ? pattern.metadata.bearishName : pattern.metadata.bullishName;
     const finalDescription = isUptrend ? pattern.metadata.bearishDescription : pattern.metadata.bullishDescription;
     const finalSignal = isUptrend ? 'sell' : 'buy';
@@ -748,7 +791,7 @@ export class KLinePatternService {
       ...pattern,
       patternName: finalName,
       description: finalDescription,
-      signal: finalSignal
+      signal: finalSignal,
     };
   }
 }

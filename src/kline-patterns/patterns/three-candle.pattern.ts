@@ -1,353 +1,295 @@
 import { Injectable } from '@nestjs/common';
 import { Candle, PatternResult } from '../dto/kline-pattern.dto';
+import {
+  EPS,
+  bodyBottom,
+  bodySize,
+  bodyTop,
+  computeRecentATR,
+  hasMeaningfulBody,
+  isBearish,
+  isBullish,
+  isValidBar,
+  lowerShadow,
+  totalRange,
+  upperShadow,
+} from './candle-math.util';
 
 /**
- * 三根K线形态识别器
+ * 三根 K 线形态识别器（A 股实战平衡口径）
  * 包括：十字启明星、十字黄昏之星、启明星、黄昏之星、三只乌鸦、三个白兵
  */
 @Injectable()
 export class ThreeCandlePatterns {
-  
   /**
-   * 检测所有三根K线形态
-   * @param candles K线数据数组（按时间倒序，[0]为最新，[1]为前一日，[2]为前两日）
-   * @returns 检测到的形态列表
+   * 检测所有三根 K 线形态
+   * @param candles K 线数据数组（按时间倒序，[0]为最新，[1]为前一日，[2]为前两日）
    */
   detect(candles: Candle[]): PatternResult[] {
     const patterns: PatternResult[] = [];
-    
     if (!candles || candles.length < 3) {
       return patterns;
     }
 
-    const current = candles[0];
-    const previous = candles[1];
-    const twoDaysAgo = candles[2];
+    const third = candles[0];
+    const second = candles[1];
+    const first = candles[2];
+    if (!isValidBar(first) || !isValidBar(second) || !isValidBar(third)) {
+      return patterns;
+    }
 
-    // 优先检测十字形态（更精确的形态）
-    const dojiMorningStar = this.detectDojiMorningStar(twoDaysAgo, previous, current);
+    const atr = computeRecentATR(candles);
+
+    // 十字启明星 / 普通启明星互斥（十字版优先）
+    const dojiMorningStar = this.detectMorningStar(first, second, third, atr, true);
     if (dojiMorningStar) {
       patterns.push(dojiMorningStar);
-      return patterns; // 如果检测到十字启明星，不再检测普通启明星
+    } else {
+      const morningStar = this.detectMorningStar(first, second, third, atr, false);
+      if (morningStar) patterns.push(morningStar);
     }
 
-    const dojiEveningStar = this.detectDojiEveningStar(twoDaysAgo, previous, current);
+    // 十字黄昏之星 / 普通黄昏之星互斥（十字版优先）
+    const dojiEveningStar = this.detectEveningStar(first, second, third, atr, true);
     if (dojiEveningStar) {
       patterns.push(dojiEveningStar);
-      return patterns; // 如果检测到十字黄昏之星，不再检测普通黄昏之星
+    } else {
+      const eveningStar = this.detectEveningStar(first, second, third, atr, false);
+      if (eveningStar) patterns.push(eveningStar);
     }
 
-    // 检测普通形态
-    const morningStar = this.detectMorningStar(twoDaysAgo, previous, current);
-    if (morningStar) patterns.push(morningStar);
-
-    const eveningStar = this.detectEveningStar(twoDaysAgo, previous, current);
-    if (eveningStar) patterns.push(eveningStar);
-
-    const threeBlackCrows = this.detectThreeBlackCrows(twoDaysAgo, previous, current);
+    const threeBlackCrows = this.detectThreeBlackCrows(first, second, third, atr);
     if (threeBlackCrows) patterns.push(threeBlackCrows);
 
-    const threeWhiteSoldiers = this.detectThreeWhiteSoldiers(twoDaysAgo, previous, current);
+    const threeWhiteSoldiers = this.detectThreeWhiteSoldiers(first, second, third, atr);
     if (threeWhiteSoldiers) patterns.push(threeWhiteSoldiers);
 
     return patterns;
   }
 
   /**
-   * 十字启明星 (Doji Morning Star) - 更强的看涨信号
-   * 特征：
-   * 1. 第一日是长阴线（下跌趋势延续）
-   * 2. 第二日是十字星（开盘价和收盘价非常接近，表示市场犹豫不决）
-   * 3. 第三日是长阳线（上涨反转）
+   * 启明星 / 十字启明星
+   * 1. 第一日为有意义的阴线（实体占比 >= 45% 且达标）
+   * 2. 第二日为星线（十字版：实体 <= 10% 振幅；普通版：实体 <= 第一日实体 40%）
+   * 3. 严格星线位置约束：第二日实体必须位于低位（顶部 <= 第一日实体中点，且底部 <= 第一日收盘 + 25% 实体）
+   * 4. 第三日为有力阳线，收盘深入第一日实体中点之上
    */
-  private detectDojiMorningStar(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    const firstBodySize = Math.abs(first.close - first.open);
-    const secondBodySize = Math.abs(second.close - second.open);
-    const thirdBodySize = Math.abs(third.close - third.open);
-    const secondTotalRange = second.high - second.low;
+  private detectMorningStar(
+    first: Candle,
+    second: Candle,
+    third: Candle,
+    atr: number | null,
+    requireDoji: boolean,
+  ): PatternResult | null {
+    if (!isBearish(first) || !isBullish(third)) return null;
 
-    // 规则1：第一日是阴线
-    if (first.close >= first.open) {
-      return null;
+    const firstBody = bodySize(first);
+    const secondBody = bodySize(second);
+    const thirdBody = bodySize(third);
+    const firstRange = totalRange(first);
+    const secondRange = totalRange(second);
+    const thirdRange = totalRange(third);
+
+    if (firstBody < firstRange * 0.45 || thirdBody < thirdRange * 0.45) return null;
+    if (!hasMeaningfulBody(first, atr, 0.45, 0.004)) return null;
+    if (!hasMeaningfulBody(third, atr, 0.45, 0.004)) return null;
+
+    if (requireDoji) {
+      if (secondBody > secondRange * 0.1) return null;
+    } else {
+      if (secondBody > firstBody * 0.4) return null;
     }
 
-    // 规则2：第二日必须是真正的十字星（实体不超过总范围的10%）
-    if (secondTotalRange === 0 || secondBodySize > secondTotalRange * 0.1) {
-      return null;
-    }
+    // 严格星线位置：星线不能飘在第一根阴线中上部
+    const firstMid = (first.open + first.close) / 2;
+    const firstBottom = bodyBottom(first); // 阴线收盘价
+    const secondTop = bodyTop(second);
+    const secondBottom = bodyBottom(second);
+    if (secondTop > firstMid + EPS) return null;
+    if (secondBottom > firstBottom + firstBody * 0.25) return null;
 
-    // 规则3：第三日是阳线
-    if (third.close <= third.open) {
-      return null;
-    }
+    // 第三日阳线必须收复第一日阴线一半以上
+    if (third.close <= firstMid + EPS) return null;
 
-    // 规则4：第三日收盘价高于第一日实体中点
-    const firstBodyMid = (first.open + first.close) / 2;
-    if (third.close <= firstBodyMid) {
-      return null;
-    }
+    const hasDownGap = secondTop < firstBottom;
+    let confidence = requireDoji ? 0.8 : 0.72;
+    if (hasDownGap) confidence += 0.1;
+    if (thirdBody >= firstBody) confidence += 0.08;
 
-    // 规则5：第二日实体位于第一日和第三日实体之间
-    const firstBodyBottom = Math.min(first.open, first.close);
-    const thirdBodyTop = Math.max(third.open, third.close);
-    const secondBodyTop = Math.max(second.open, second.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
-
-    // 第二日应该在下方有gap（可选条件，增强置信度）
-    const hasGap = secondBodyTop < firstBodyBottom;
-
-    // 计算置信度（十字形态比普通形态置信度更高）
-    let confidence = 0.8;
-    if (hasGap) confidence += 0.1;
-    if (thirdBodySize > firstBodySize) confidence += 0.1;
+    const supportLevel = Math.min(first.low, second.low, third.low);
+    const resistanceLevel = Math.max(first.high, third.high);
 
     return {
-      patternType: 'doji_morning_star',
-      patternName: '十字启明星',
-      confidence: Math.min(1, confidence),
+      patternType: requireDoji ? 'doji_morning_star' : 'morning_star',
+      patternName: requireDoji ? '十字启明星' : '启明星',
+      confidence: Math.min(1, Number(confidence.toFixed(4))),
       signal: 'buy',
-      description: '阴线-十字星-阳线的组合，底部强反转信号'
+      description: `${requireDoji ? '阴线-低位十字星-阳线' : '阴线-低位小星线-阳线'}组合${hasDownGap ? '（含向下实体跳空）' : ''}，底部看涨反转信号。支撑位：${supportLevel.toFixed(2)}`,
+      metadata: {
+        supportLevel,
+        resistanceLevel,
+        hasGap: hasDownGap,
+      },
     };
   }
 
   /**
-   * 十字黄昏之星 (Doji Evening Star) - 更强的看跌信号
-   * 特征：
-   * 1. 第一日是长阳线（上涨趋势延续）
-   * 2. 第二日是十字星（开盘价和收盘价非常接近，表示市场犹豫不决）
-   * 3. 第三日是长阴线（下跌反转）
+   * 黄昏之星 / 十字黄昏之星
+   * 1. 第一日为有意义的阳线
+   * 2. 第二日为星线（十字版：实体 <= 10% 振幅；普通版：实体 <= 第一日实体 40%）
+   * 3. 严格星线位置约束：第二日实体必须位于高位（底部 >= 第一日实体中点，且顶部 >= 第一日收盘 - 25% 实体）
+   * 4. 第三日为有力阴线，收盘跌破第一日实体中点之下
    */
-  private detectDojiEveningStar(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    const firstBodySize = Math.abs(first.close - first.open);
-    const secondBodySize = Math.abs(second.close - second.open);
-    const thirdBodySize = Math.abs(third.close - third.open);
-    const secondTotalRange = second.high - second.low;
+  private detectEveningStar(
+    first: Candle,
+    second: Candle,
+    third: Candle,
+    atr: number | null,
+    requireDoji: boolean,
+  ): PatternResult | null {
+    if (!isBullish(first) || !isBearish(third)) return null;
 
-    // 规则1：第一日是阳线
-    if (first.close <= first.open) {
-      return null;
+    const firstBody = bodySize(first);
+    const secondBody = bodySize(second);
+    const thirdBody = bodySize(third);
+    const firstRange = totalRange(first);
+    const secondRange = totalRange(second);
+    const thirdRange = totalRange(third);
+
+    if (firstBody < firstRange * 0.45 || thirdBody < thirdRange * 0.45) return null;
+    if (!hasMeaningfulBody(first, atr, 0.45, 0.004)) return null;
+    if (!hasMeaningfulBody(third, atr, 0.45, 0.004)) return null;
+
+    if (requireDoji) {
+      if (secondBody > secondRange * 0.1) return null;
+    } else {
+      if (secondBody > firstBody * 0.4) return null;
     }
 
-    // 规则2：第二日必须是真正的十字星（实体不超过总范围的10%）
-    if (secondTotalRange === 0 || secondBodySize > secondTotalRange * 0.1) {
-      return null;
-    }
+    // 严格星线位置：星线不能掉到第一根阳线中下部
+    const firstMid = (first.open + first.close) / 2;
+    const firstTop = bodyTop(first); // 阳线收盘价
+    const secondTop = bodyTop(second);
+    const secondBottom = bodyBottom(second);
+    if (secondBottom < firstMid - EPS) return null;
+    if (secondTop < firstTop - firstBody * 0.25) return null;
 
-    // 规则3：第三日是阴线
-    if (third.close >= third.open) {
-      return null;
-    }
+    // 第三日阴线必须跌破第一日阳线中点
+    if (third.close >= firstMid - EPS) return null;
 
-    // 规则4：第三日收盘价低于第一日实体中点
-    const firstBodyMid = (first.open + first.close) / 2;
-    if (third.close >= firstBodyMid) {
-      return null;
-    }
+    const hasUpGap = secondBottom > firstTop;
+    let confidence = requireDoji ? 0.8 : 0.72;
+    if (hasUpGap) confidence += 0.1;
+    if (thirdBody >= firstBody) confidence += 0.08;
 
-    // 计算置信度（十字形态比普通形态置信度更高）
-    let confidence = 0.8;
-    const firstBodyTop = Math.max(first.open, first.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
-    if (secondBodyBottom > firstBodyTop) confidence += 0.1; // 上方gap
-    if (thirdBodySize > firstBodySize) confidence += 0.1;
+    const resistanceLevel = Math.max(first.high, second.high, third.high);
+    const supportLevel = Math.min(first.low, third.low);
 
     return {
-      patternType: 'doji_evening_star',
-      patternName: '十字黄昏之星',
-      confidence: Math.min(1, confidence),
+      patternType: requireDoji ? 'doji_evening_star' : 'evening_star',
+      patternName: requireDoji ? '十字黄昏之星' : '黄昏之星',
+      confidence: Math.min(1, Number(confidence.toFixed(4))),
       signal: 'sell',
-      description: '阳线-十字星-阴线的组合，顶部强反转信号'
+      description: `${requireDoji ? '阳线-高位十字星-阴线' : '阳线-高位小星线-阴线'}组合${hasUpGap ? '（含向上实体跳空）' : ''}，顶部看跌反转信号。阻挡位：${resistanceLevel.toFixed(2)}`,
+      metadata: {
+        resistanceLevel,
+        supportLevel,
+        hasGap: hasUpGap,
+      },
     };
   }
 
   /**
-   * 启明星 (Morning Star) - 看涨信号
-   * 特征：
-   * 1. 第一日是长阴线（下跌趋势延续）
-   * 2. 第二日是小实体K线（十字星或小阳线/阴线，表示犹豫）
-   * 3. 第三日是长阳线（上涨反转）
+   * 三只乌鸦 (Three Black Crows)
+   * - 连续三根有力阴线（每根实体占比 >= 50%，下影线 <= 30% 振幅，平均实体达标）
+   * - 收盘价依次走低，且次日/第三日开盘在前一日实体范围内
    */
-  private detectMorningStar(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    const firstBodySize = Math.abs(first.close - first.open);
-    const secondBodySize = Math.abs(second.close - second.open);
-    const thirdBodySize = Math.abs(third.close - third.open);
+  private detectThreeBlackCrows(
+    first: Candle,
+    second: Candle,
+    third: Candle,
+    atr: number | null,
+  ): PatternResult | null {
+    if (!isBearish(first) || !isBearish(second) || !isBearish(third)) return null;
+    if (second.close >= first.close - EPS || third.close >= second.close - EPS) return null;
 
-    // 规则1：第一日是阴线
-    if (first.close >= first.open) {
-      return null;
+    const bars = [first, second, third];
+    for (const c of bars) {
+      const range = totalRange(c);
+      const body = bodySize(c);
+      if (body < range * 0.5) return null;
+      if (lowerShadow(c) > range * 0.3) return null;
     }
 
-    // 规则2：第二日是小实体（不超过第一日的50%）
-    if (secondBodySize > firstBodySize * 0.5) {
-      return null;
-    }
+    const avgBody = (bodySize(first) + bodySize(second) + bodySize(third)) / 3;
+    const avgRange = (totalRange(first) + totalRange(second) + totalRange(third)) / 3;
+    if (atr !== null && atr > EPS && avgBody < atr * 0.4) return null;
+    if (atr === null && avgBody / first.open < 0.003) return null;
 
-    // 规则3：第三日是阳线
-    if (third.close <= third.open) {
-      return null;
-    }
+    // 每日开盘在前一日实体内（含边界）
+    if (second.open < first.close - EPS || second.open > first.open + EPS) return null;
+    if (third.open < second.close - EPS || third.open > second.open + EPS) return null;
 
-    // 规则4：第三日收盘价高于第一日实体中点
-    const firstBodyMid = (first.open + first.close) / 2;
-    if (third.close <= firstBodyMid) {
-      return null;
-    }
-
-    // 规则5：第二日实体位于第一日和第三日实体之间（_gap_）
-    const firstBodyBottom = Math.min(first.open, first.close);
-    const thirdBodyTop = Math.max(third.open, third.close);
-    const secondBodyTop = Math.max(second.open, second.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
-
-    // 第二日应该在下方有gap（可选条件，增强置信度）
-    const hasGap = secondBodyTop < firstBodyBottom;
-
-    // 计算置信度
-    let confidence = 0.7;
-    if (hasGap) confidence += 0.1;
-    if (thirdBodySize > firstBodySize) confidence += 0.1;
-
-    return {
-      patternType: 'morning_star',
-      patternName: '启明星',
-      confidence: Math.min(1, confidence),
-      signal: 'buy',
-      description: '阴线-小实体-阳线的组合，底部反转信号'
-    };
-  }
-
-  /**
-   * 黄昏之星 (Evening Star) - 看跌信号
-   * 特征：
-   * 1. 第一日是长阳线（上涨趋势延续）
-   * 2. 第二日是小实体K线（十字星或小阳线/阴线，表示犹豫）
-   * 3. 第三日是长阴线（下跌反转）
-   */
-  private detectEveningStar(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    const firstBodySize = Math.abs(first.close - first.open);
-    const secondBodySize = Math.abs(second.close - second.open);
-    const thirdBodySize = Math.abs(third.close - third.open);
-
-    // 规则1：第一日是阳线
-    if (first.close <= first.open) {
-      return null;
-    }
-
-    // 规则2：第二日是小实体（不超过第一日的50%）
-    if (secondBodySize > firstBodySize * 0.5) {
-      return null;
-    }
-
-    // 规则3：第三日是阴线
-    if (third.close >= third.open) {
-      return null;
-    }
-
-    // 规则4：第三日收盘价低于第一日实体中点
-    const firstBodyMid = (first.open + first.close) / 2;
-    if (third.close >= firstBodyMid) {
-      return null;
-    }
-
-    // 计算置信度
-    let confidence = 0.7;
-    const firstBodyTop = Math.max(first.open, first.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
-    if (secondBodyBottom > firstBodyTop) confidence += 0.1; // 上方gap
-    if (thirdBodySize > firstBodySize) confidence += 0.1;
-
-    return {
-      patternType: 'evening_star',
-      patternName: '黄昏之星',
-      confidence: Math.min(1, confidence),
-      signal: 'sell',
-      description: '阳线-小实体-阴线的组合，顶部反转信号'
-    };
-  }
-
-  /**
-   * 三只乌鸦 (Three Black Crows) - 看跌信号
-   * 特征：
-   * 1. 连续三日都是阴线
-   * 2. 每日收盘价都低于前一日
-   * 3. 每日开盘价都在前一日实体内部或附近
-   */
-  private detectThreeBlackCrows(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    // 规则1：三日都是阴线
-    if (first.close >= first.open) return null;
-    if (second.close >= second.open) return null;
-    if (third.close >= third.open) return null;
-
-    // 规则2：收盘价依次降低
-    if (second.close >= first.close) return null;
-    if (third.close >= second.close) return null;
-
-    // 规则3：每日的开盘价在前一日实体范围内
-    const firstBodyTop = Math.max(first.open, first.close);
-    const firstBodyBottom = Math.min(first.open, first.close);
-    const secondBodyTop = Math.max(second.open, second.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
-
-    // 第二日开盘在第一日实体内
-    if (second.open <= firstBodyBottom || second.open >= firstBodyTop) return null;
-    // 第三日开盘在第二日实体内
-    if (third.open <= secondBodyBottom || third.open >= secondBodyTop) return null;
-
-    // 计算置信度
-    const avgBodySize = (Math.abs(first.close - first.open) + 
-                         Math.abs(second.close - second.open) + 
-                         Math.abs(third.close - third.open)) / 3;
-    const confidence = Math.min(1, 0.6 + (avgBodySize / (first.high - first.low)) * 0.4);
+    const bodyRatio = avgRange > EPS ? avgBody / avgRange : 0.5;
+    const confidence = Math.min(1, Number((0.62 + bodyRatio * 0.35).toFixed(4)));
 
     return {
       patternType: 'three_black_crows',
       patternName: '三只乌鸦',
       confidence,
       signal: 'sell',
-      description: '连续三日阴线下跌，空头力量强劲'
+      description: `连续三根实体饱满的阴线步步走低，空头主导。阻挡位：${first.high.toFixed(2)}`,
+      metadata: {
+        resistanceLevel: first.high,
+        supportLevel: third.low,
+      },
     };
   }
 
   /**
-   * 三个白兵 (Three White Soldiers) - 看涨信号
-   * 特征：
-   * 1. 连续三日都是阳线
-   * 2. 每日收盘价都高于前一日
-   * 3. 每日开盘价都在前一日实体内部或附近
+   * 三个白兵 (Three White Soldiers)
+   * - 连续三根有力阳线（每根实体占比 >= 50%，上影线 <= 30% 振幅，平均实体达标）
+   * - 收盘价依次走高，且次日/第三日开盘在前一日实体范围内
    */
-  private detectThreeWhiteSoldiers(first: Candle, second: Candle, third: Candle): PatternResult | null {
-    // 规则1：三日都是阳线
-    if (first.close <= first.open) return null;
-    if (second.close <= second.open) return null;
-    if (third.close <= third.open) return null;
+  private detectThreeWhiteSoldiers(
+    first: Candle,
+    second: Candle,
+    third: Candle,
+    atr: number | null,
+  ): PatternResult | null {
+    if (!isBullish(first) || !isBullish(second) || !isBullish(third)) return null;
+    if (second.close <= first.close + EPS || third.close <= second.close + EPS) return null;
 
-    // 规则2：收盘价依次升高
-    if (second.close <= first.close) return null;
-    if (third.close <= second.close) return null;
+    const bars = [first, second, third];
+    for (const c of bars) {
+      const range = totalRange(c);
+      const body = bodySize(c);
+      if (body < range * 0.5) return null;
+      if (upperShadow(c) > range * 0.3) return null;
+    }
 
-    // 规则3：每日的开盘价在前一日实体范围内
-    const firstBodyTop = Math.max(first.open, first.close);
-    const firstBodyBottom = Math.min(first.open, first.close);
-    const secondBodyTop = Math.max(second.open, second.close);
-    const secondBodyBottom = Math.min(second.open, second.close);
+    const avgBody = (bodySize(first) + bodySize(second) + bodySize(third)) / 3;
+    const avgRange = (totalRange(first) + totalRange(second) + totalRange(third)) / 3;
+    if (atr !== null && atr > EPS && avgBody < atr * 0.4) return null;
+    if (atr === null && avgBody / first.open < 0.003) return null;
 
-    // 第二日开盘在第一日实体内
-    if (second.open <= firstBodyBottom || second.open >= firstBodyTop) return null;
-    // 第三日开盘在第二日实体内
-    if (third.open <= secondBodyBottom || third.open >= secondBodyTop) return null;
+    // 每日开盘在前一日实体内（含边界）
+    if (second.open < first.open - EPS || second.open > first.close + EPS) return null;
+    if (third.open < second.open - EPS || third.open > second.close + EPS) return null;
 
-    // 计算置信度
-    const avgBodySize = (Math.abs(first.close - first.open) + 
-                         Math.abs(second.close - second.open) + 
-                         Math.abs(third.close - third.open)) / 3;
-    const confidence = Math.min(1, 0.6 + (avgBodySize / (first.high - first.low)) * 0.4);
+    const bodyRatio = avgRange > EPS ? avgBody / avgRange : 0.5;
+    const confidence = Math.min(1, Number((0.62 + bodyRatio * 0.35).toFixed(4)));
 
     return {
       patternType: 'three_white_soldiers',
       patternName: '三个白兵',
       confidence,
       signal: 'buy',
-      description: '连续三日阳线上涨，多头力量强劲'
+      description: `连续三根实体饱满的阳线稳步推升，多头强势。支撑位：${first.low.toFixed(2)}`,
+      metadata: {
+        supportLevel: first.low,
+        resistanceLevel: third.high,
+      },
     };
   }
 }

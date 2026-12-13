@@ -68,4 +68,13 @@ export interface KLineAnalysisResult {
   isIntraday?: boolean;
   /** 面向页面的说明：实际用于计算的交易日 / 盘中 / 非交易日回退 */
   infoMessage?: string;
+  /** 近期K线（时间正序，供验证页微型K线图肉眼核验） */
+  recentCandles?: {
+    date: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume?: number | null;
+  }[];
 }

@@ -82,14 +82,17 @@ export class KLinePatternController {
    */
   @Post('batch-analyze')
   async batchAnalyze(@Body('tradeDate') tradeDate?: string) {
-    const date = tradeDate ? new Date(tradeDate) : new Date();
-    
-    // TODO: 获取所有需要分析的指数ID
-    // 这里简化处理，实际应该从indices表获取标记了"参与K线形态计算"的指数
-    
+    const date = this.parseDateLocal(tradeDate);
+    const indices = await this.klinePatternService.getParticipatingIndices();
+    await this.klinePatternService.batchAnalyzePatterns(
+      indices.map((i) => i.id),
+      date,
+    );
+
     return {
       success: true,
-      message: '批量分析已触发'
+      count: indices.length,
+      message: `批量分析已完成（共 ${indices.length} 个指数）`,
     };
   }
 
@@ -142,15 +145,13 @@ export class KLinePatternController {
   }
 
   /**
-   * 批量计算K线形态（用于验证计算准确性）
+   * 批量计算K线形态（用于验证计算准确性；默认 saveToDb=false 只读试算，不污染正式库）
    * @param dto 计算参数
    */
   @Post('calculate-verify')
   async calculateVerify(@Body(new ValidationPipe({ whitelist: true })) dto: CalculateKLinePatternDto) {
-    const tradeDate = dto.tradeDate ? new Date(dto.tradeDate) : new Date();
-    
-    // 设置时间为当天0点
-    tradeDate.setHours(0, 0, 0, 0);
+    const tradeDate = this.parseDateLocal(dto.tradeDate);
+    const saveToDb = dto.saveToDb === true;
 
     let indexIds: string[] = [];
 
@@ -162,28 +163,48 @@ export class KLinePatternController {
     } else {
       // 如果没有指定指数，获取所有参与K线形态计算的指数
       const indices = await this.klinePatternService.getParticipatingIndices();
-      indexIds = indices.map(idx => idx.id);
+      indexIds = indices.map((idx) => idx.id);
     }
 
     if (indexIds.length === 0) {
       return {
         success: false,
         message: '没有找到需要计算的指数',
-        data: []
+        data: [],
       };
     }
 
     // 批量计算
     const results = await this.klinePatternService.batchCalculateForVerification(
       indexIds,
-      tradeDate
+      tradeDate,
+      saveToDb,
     );
 
     return {
       success: true,
-      message: `成功计算 ${results.length} 个指数的K线形态`,
+      savedToDb: saveToDb,
+      message: `成功计算 ${results.length} 个指数的K线形态（${saveToDb ? '已写入数据库' : '只读试算，未修改数据库'}）`,
       data: results,
-      total: results.length
+      total: results.length,
     };
+  }
+
+  /** 将 YYYY-MM-DD 安全解析为本地零点 Date（避免 UTC 解析导致跨日） */
+  private parseDateLocal(dateStr?: string): Date {
+    if (dateStr) {
+      const m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) {
+        return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+      }
+      const parsed = new Date(dateStr);
+      if (!Number.isNaN(parsed.getTime())) {
+        parsed.setHours(0, 0, 0, 0);
+        return parsed;
+      }
+    }
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return today;
   }
 }

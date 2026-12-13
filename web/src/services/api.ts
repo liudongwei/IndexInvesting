@@ -694,6 +694,7 @@ export async function calculateKLinePatternVerify(params: {
   tradeDate?: string;
   indexId?: string;
   indexIds?: string[];
+  saveToDb?: boolean;
 }): Promise<{
   success: boolean;
   message: string;
